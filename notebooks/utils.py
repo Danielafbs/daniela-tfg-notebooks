@@ -818,6 +818,70 @@ def load_hybrid_models_bundle(
     )
 
 
+def load_model_comparison_bundle(
+    connection: sqlite3.Connection,
+    *,
+    artifact_name: str = "comparacion_modelos_bundle",
+) -> Any | None:
+    if not isinstance(connection, sqlite3.Connection):
+        raise TypeError(
+            "load_model_comparison_bundle requiere una conexion sqlite3.Connection."
+        )
+    return load_notebook_artifact(
+        connection,
+        "12_comparacion_modelos",
+        artifact_name,
+    )
+
+
+def load_net_load_duck_curve_bundle(
+    connection: sqlite3.Connection,
+    *,
+    artifact_name: str = "net_load_duck_curve_bundle",
+) -> Any | None:
+    if not isinstance(connection, sqlite3.Connection):
+        raise TypeError(
+            "load_net_load_duck_curve_bundle requiere una conexion sqlite3.Connection."
+        )
+    return load_notebook_artifact(
+        connection,
+        "13_net_load_y_duck_curve",
+        artifact_name,
+    )
+
+
+def load_residual_price_bundle(
+    connection: sqlite3.Connection,
+    *,
+    artifact_name: str = "demanda_residual_precio_bundle",
+) -> Any | None:
+    if not isinstance(connection, sqlite3.Connection):
+        raise TypeError(
+            "load_residual_price_bundle requiere una conexion sqlite3.Connection."
+        )
+    return load_notebook_artifact(
+        connection,
+        "14_demanda_residual_y_precio",
+        artifact_name,
+    )
+
+
+def load_conclusions_summary(
+    connection: sqlite3.Connection,
+    *,
+    artifact_name: str = "conclusiones_resumen",
+) -> Any | None:
+    if not isinstance(connection, sqlite3.Connection):
+        raise TypeError(
+            "load_conclusions_summary requiere una conexion sqlite3.Connection."
+        )
+    return load_notebook_artifact(
+        connection,
+        "15_conclusiones",
+        artifact_name,
+    )
+
+
 def load_predictions_bundle(*_: Any, **__: Any) -> Any:
     raise NotImplementedError(
         "Las predicciones persistidas por familia se implementaran a partir de 06_baselines.ipynb."
@@ -862,6 +926,10 @@ __all__ = [
     "load_boosting_models_bundle",
     "load_sequential_models_bundle",
     "load_hybrid_models_bundle",
+    "load_model_comparison_bundle",
+    "load_net_load_duck_curve_bundle",
+    "load_residual_price_bundle",
+    "load_conclusions_summary",
     "open_sqlite_connection",
     "parse_iso_datetime",
     "peninsular_calendar_features",
