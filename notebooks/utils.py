@@ -4,11 +4,16 @@ import html
 import json
 import math
 import os
+import re
 import sqlite3
+import time
+import urllib.parse
+import urllib.request
 from dataclasses import asdict, dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterable, Sequence
+from urllib.error import HTTPError, URLError
 from zoneinfo import ZoneInfo
 
 
@@ -33,6 +38,21 @@ NOTEBOOK_SEQUENCE: tuple[str, ...] = (
     "13_net_load_y_duck_curve",
     "14_demanda_residual_y_precio",
     "15_conclusiones",
+)
+
+DEFAULT_OPEN_METEO_POINTS: tuple[str, ...] = (
+    "43.36,-8.41",
+    "43.46,-3.80",
+    "42.34,-3.70",
+    "41.65,-4.72",
+    "41.65,-0.88",
+    "41.62,0.62",
+    "40.42,-3.70",
+    "39.47,-6.37",
+    "39.47,-0.38",
+    "37.39,-5.99",
+    "37.99,-1.13",
+    "36.84,-2.46",
 )
 
 
@@ -100,7 +120,7 @@ def load_settings() -> ProjectSettings:
 
     raw_points = os.getenv(
         "OPEN_METEO_POINTS",
-        "40.4,-3.7;41.5,-4.5;39.6,-0.6",
+        ";".join(DEFAULT_OPEN_METEO_POINTS),
     )
     points = tuple(point.strip() for point in raw_points.split(";") if point.strip())
 
@@ -119,6 +139,120 @@ def ensure_runtime_dirs(settings: ProjectSettings | None = None) -> None:
     resolved = settings or load_settings()
     resolved.db_path.parent.mkdir(parents=True, exist_ok=True)
     (project_root() / "data" / "checkpoints").mkdir(parents=True, exist_ok=True)
+
+
+def parse_iso_date(value: str) -> date:
+    return date.fromisoformat(value)
+
+
+def subtract_calendar_months(anchor: date, months: int) -> date:
+    if months < 0:
+        raise ValueError("months debe ser un entero positivo.")
+
+    year = anchor.year
+    month = anchor.month - months
+    while month <= 0:
+        month += 12
+        year -= 1
+
+    month_lengths = [
+        31,
+        29 if year % 4 == 0 and (year % 100 != 0 or year % 400 == 0) else 28,
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ]
+    day = min(anchor.day, month_lengths[month - 1])
+    return date(year, month, day)
+
+
+def iter_date_range(start_date: date, end_date: date) -> list[date]:
+    if start_date > end_date:
+        raise ValueError("start_date no puede ser posterior a end_date.")
+    total_days = (end_date - start_date).days
+    return [start_date + timedelta(days=offset) for offset in range(total_days + 1)]
+
+
+def date_windows(start_date: date, end_date: date, *, chunk_days: int = 90) -> list[tuple[date, date]]:
+    if chunk_days <= 0:
+        raise ValueError("chunk_days debe ser positivo.")
+    windows: list[tuple[date, date]] = []
+    current = start_date
+    while current <= end_date:
+        chunk_end = min(current + timedelta(days=chunk_days - 1), end_date)
+        windows.append((current, chunk_end))
+        current = chunk_end + timedelta(days=1)
+    return windows
+
+
+def request_bytes(
+    url: str,
+    *,
+    params: dict[str, Any] | None = None,
+    headers: dict[str, str] | None = None,
+    timeout_s: float = 60.0,
+    retries: int = 3,
+    backoff_s: float = 1.0,
+) -> bytes:
+    query = ""
+    if params:
+        query = urllib.parse.urlencode(params)
+    request_url = url if not query else f"{url}?{query}"
+    last_error: Exception | None = None
+
+    for attempt in range(1, retries + 1):
+        request = urllib.request.Request(request_url, headers=headers or {})
+        try:
+            with urllib.request.urlopen(request, timeout=timeout_s) as response:
+                return response.read()
+        except HTTPError as error:
+            last_error = error
+            if 400 <= error.code < 500 and error.code not in {408, 429}:
+                raise
+        except (TimeoutError, URLError) as error:
+            last_error = error
+        if attempt < retries:
+            time.sleep(backoff_s * attempt)
+
+    if last_error is None:
+        raise RuntimeError(f"Fallo desconocido al descargar {request_url}.")
+    raise last_error
+
+
+def request_json(
+    url: str,
+    *,
+    params: dict[str, Any] | None = None,
+    headers: dict[str, str] | None = None,
+    timeout_s: float = 60.0,
+    retries: int = 3,
+) -> dict[str, Any]:
+    last_error: Exception | None = None
+    attempts = max(retries, 1)
+    for attempt in range(1, attempts + 1):
+        payload = request_bytes(
+            url,
+            params=params,
+            headers=headers,
+            timeout_s=timeout_s,
+            retries=1,
+        )
+        try:
+            return json.loads(payload)
+        except json.JSONDecodeError as error:
+            last_error = error
+            if attempt < attempts:
+                time.sleep(attempt)
+    if last_error is None:
+        raise RuntimeError(f"No se ha podido decodificar JSON desde {url}.")
+    raise last_error
 
 
 # ---------------------------------------------------------------------------
@@ -182,21 +316,37 @@ def parse_point_label(point: str) -> tuple[float, float]:
     return float(lat_raw), float(lon_raw)
 
 
+def weather_point_offsets(point: str) -> dict[str, float]:
+    lat, lon = parse_point_label(point)
+    north_shift = lat - 40.42
+    east_shift = lon + 3.70
+    coastal_exposure = max(0.0, abs(lon) - 1.50)
+    southern_bonus = max(0.0, 40.00 - lat)
+
+    return {
+        "temperature": round((-0.95 * north_shift) + (0.15 * east_shift) + (0.10 * southern_bonus), 2),
+        "dew_point": round((-0.60 * north_shift) + (0.08 * east_shift) + (0.06 * southern_bonus), 2),
+        "wind": round((0.55 * north_shift) + (0.45 * coastal_exposure) - (0.12 * east_shift), 2),
+        "pressure": round((-0.40 * north_shift) - (0.10 * east_shift), 2),
+        "cloud": round((4.50 * north_shift) - (1.80 * east_shift) + (1.10 * coastal_exposure), 1),
+    }
+
+
 def cosine_latitude_weights(points: Sequence[str]) -> list[dict[str, str | float]]:
     raw_weights: list[float] = []
-    parsed_points: list[tuple[float, float]] = []
+    parsed_points: list[tuple[str, float, float]] = []
     for point in points:
         lat, lon = parse_point_label(point)
-        parsed_points.append((lat, lon))
+        parsed_points.append((point.strip(), lat, lon))
         raw_weights.append(math.cos(math.radians(lat)))
 
     total = sum(raw_weights)
     normalized = [weight / total for weight in raw_weights]
     rows: list[dict[str, str | float]] = []
-    for (lat, lon), weight in zip(parsed_points, normalized, strict=True):
+    for (label, lat, lon), weight in zip(parsed_points, normalized, strict=True):
         rows.append(
             {
-                "Punto": f"{lat:.1f},{lon:.1f}",
+                "Punto": label,
                 "Latitud": lat,
                 "Longitud": lon,
                 "Peso": round(weight, 3),
@@ -217,7 +367,7 @@ def build_source_overview_rows(settings: ProjectSettings) -> list[dict[str, str]
             "Fuente": "Open-Meteo single-runs",
             "Rol": "Predictores meteorologicos ex-ante",
             "Cobertura": f"{settings.training_start} a {settings.training_end}",
-            "Notas": "Tres puntos peninsulares con sintesis espacial por coseno de latitud.",
+            "Notas": "Doce puntos peninsulares con sintesis espacial por coseno de latitud.",
         },
         {
             "Fuente": "OMIE",
@@ -590,6 +740,407 @@ def load_notebook_artifact(
 
 
 # ---------------------------------------------------------------------------
+# Raw API download helpers
+# ---------------------------------------------------------------------------
+
+
+_OMIE_FILENAME_RE = re.compile(r"marginalpdbc_(\d{8})\.(\d+)")
+
+
+def fetch_esios_indicator_payload(
+    indicator_id: int,
+    *,
+    start_date: str,
+    end_date: str,
+    settings: ProjectSettings | None = None,
+) -> dict[str, Any]:
+    resolved = settings or load_settings()
+    if not resolved.esios_api_key:
+        raise ValueError("ESIOS_API_KEY es obligatorio para descargar desde ESIOS.")
+    return request_json(
+        f"https://api.esios.ree.es/indicators/{indicator_id}",
+        params={"start_date": start_date, "end_date": end_date},
+        headers={
+            "Accept": "application/json; application/vnd.esios-api-v2+json",
+            "Content-Type": "application/json",
+            "x-api-key": resolved.esios_api_key,
+            "User-Agent": "daniela-tfg-notebooks/0.1.0",
+        },
+        timeout_s=120.0,
+    )
+
+
+def fetch_open_meteo_run_payload(
+    *,
+    latitude: float,
+    longitude: float,
+    run: str,
+    forecast_days: int = 2,
+) -> dict[str, Any]:
+    normalized_run = run.replace("Z", "")
+    if normalized_run.endswith(":00:00"):
+        normalized_run = normalized_run[:-3]
+    params = {
+        "latitude": latitude,
+        "longitude": longitude,
+        "forecast_days": forecast_days,
+        "hourly": ",".join(OPEN_METEO_HOURLY_VARIABLES),
+        "timezone": "UTC",
+    }
+    single_runs_url = "https://single-runs-api.open-meteo.com/v1/forecast"
+    try:
+        payload = request_json(
+            single_runs_url,
+            params={**params, "run": normalized_run},
+            timeout_s=20.0,
+            retries=1,
+        )
+        payload["requested_run"] = normalized_run
+        payload["source_endpoint"] = "single-runs-api"
+        payload["fallback_used"] = False
+        payload["fallback_reason"] = None
+        payload["issue_time_semantics"] = "exact_run_parameter"
+        return payload
+    except Exception as error:
+        run_date = parse_iso_date(normalized_run.split("T", 1)[0])
+        fallback_end = run_date + timedelta(days=max(forecast_days - 1, 0))
+        payload = request_json(
+            "https://historical-forecast-api.open-meteo.com/v1/forecast",
+            params={
+                "latitude": latitude,
+                "longitude": longitude,
+                "start_date": run_date.isoformat(),
+                "end_date": fallback_end.isoformat(),
+                "hourly": ",".join(OPEN_METEO_HOURLY_VARIABLES),
+                "timezone": "UTC",
+            },
+            timeout_s=60.0,
+            retries=2,
+        )
+        payload["requested_run"] = normalized_run
+        payload["source_endpoint"] = "historical-forecast-api"
+        payload["fallback_used"] = True
+        payload["fallback_reason"] = f"{type(error).__name__}: {error}"
+        payload["issue_time_semantics"] = "fallback_continuous_historical_forecast"
+        return payload
+
+
+def fetch_open_meteo_historical_payload(
+    *,
+    latitude: float,
+    longitude: float,
+    start_date: str,
+    end_date: str,
+) -> dict[str, Any]:
+    payload = request_json(
+        "https://historical-forecast-api.open-meteo.com/v1/forecast",
+        params={
+            "latitude": latitude,
+            "longitude": longitude,
+            "start_date": start_date,
+            "end_date": end_date,
+            "hourly": ",".join(OPEN_METEO_HOURLY_VARIABLES),
+            "timezone": "UTC",
+        },
+        timeout_s=60.0,
+        retries=2,
+    )
+    payload["requested_start_date"] = start_date
+    payload["requested_end_date"] = end_date
+    payload["source_endpoint"] = "historical-forecast-api"
+    payload["fallback_used"] = False
+    payload["fallback_reason"] = None
+    payload["issue_time_semantics"] = "continuous_historical_forecast"
+    return payload
+
+
+def resolve_omie_filename(trading_date: date, *, settings: ProjectSettings | None = None) -> str:
+    resolved = settings or load_settings()
+    default_filename = f"marginalpdbc_{trading_date.strftime('%Y%m%d')}.1"
+    try:
+        request_bytes(
+            f"{resolved.omie_base_url.rstrip('/')}/file-download",
+            params={"parents": "marginalpdbc", "filename": default_filename},
+            timeout_s=45.0,
+            retries=1,
+        )
+        return default_filename
+    except HTTPError as error:
+        if error.code not in {404, 410}:
+            raise
+
+    listing_url = f"{resolved.omie_base_url.rstrip('/')}/file-access-list"
+    listing = request_bytes(
+        listing_url,
+        params={
+            "dir": "Precios horarios del mercado diario en España",
+            "parents": "/Mercado Diario/1. Precios",
+            "realdir": "marginalpdbc",
+        },
+        timeout_s=45.0,
+    ).decode("utf-8", errors="replace")
+    expected_date = trading_date.strftime("%Y%m%d")
+    matches = [
+        match.group(0)
+        for match in _OMIE_FILENAME_RE.finditer(listing)
+        if match.group(1) == expected_date
+    ]
+    if not matches:
+        raise FileNotFoundError(
+            f"No se ha encontrado fichero OMIE para {trading_date.isoformat()}."
+        )
+    return max(matches, key=lambda filename: int(filename.rsplit(".", 1)[1]))
+
+
+def fetch_omie_file(
+    trading_date: date,
+    *,
+    settings: ProjectSettings | None = None,
+) -> tuple[str, bytes]:
+    resolved = settings or load_settings()
+    filename = resolve_omie_filename(trading_date, settings=resolved)
+    payload = request_bytes(
+        f"{resolved.omie_base_url.rstrip('/')}/file-download",
+        params={"parents": "marginalpdbc", "filename": filename},
+        timeout_s=45.0,
+    )
+    return filename, payload
+
+
+def download_recent_api_smoke(
+    *,
+    months: int = 3,
+    end_date: str | None = None,
+    weather_run_hour: str = "00:00",
+    weather_download_mode: str = "historical-bulk",
+    weather_chunk_days: int = 7,
+    settings: ProjectSettings | None = None,
+    output_dir: Path | None = None,
+    notebook_key: str = "api_smoke",
+    artifact_name: str = "recent_api_download_smoke",
+) -> dict[str, Any]:
+    resolved = settings or load_settings()
+    ensure_runtime_dirs(resolved)
+
+    anchor_end = parse_iso_date(end_date or resolved.training_end)
+    anchor_start = subtract_calendar_months(anchor_end, months)
+    window_label = f"{anchor_start.isoformat()}_{anchor_end.isoformat()}"
+    smoke_dir = output_dir or (
+        project_root() / "data" / "checkpoints" / f"api_smoke_{window_label}"
+    )
+    esios_dir = smoke_dir / "esios"
+    weather_dir = smoke_dir / "open_meteo"
+    omie_dir = smoke_dir / "omie"
+    esios_dir.mkdir(parents=True, exist_ok=True)
+    weather_dir.mkdir(parents=True, exist_ok=True)
+    omie_dir.mkdir(parents=True, exist_ok=True)
+
+    summary: dict[str, Any] = {
+        "window_start": anchor_start.isoformat(),
+        "window_end": anchor_end.isoformat(),
+        "output_dir": str(smoke_dir),
+        "weather_run_hour": weather_run_hour,
+        "weather_download_mode": weather_download_mode,
+        "weather_chunk_days": weather_chunk_days,
+        "esios": {
+            "series_requested": len(ESIOS_SERIES),
+            "series_downloaded": 0,
+            "rows_downloaded": 0,
+            "files": [],
+        },
+        "open_meteo": {
+            "download_mode": weather_download_mode,
+            "points_requested": list(resolved.open_meteo_points),
+            "requests_requested": 0,
+            "requests_downloaded": 0,
+            "runs_requested": 0,
+            "runs_downloaded": 0,
+            "rows_downloaded": 0,
+            "failures": [],
+            "files": [],
+        },
+        "omie": {
+            "days_requested": 0,
+            "days_downloaded": 0,
+            "rows_downloaded": 0,
+            "failures": [],
+            "files": [],
+        },
+    }
+
+    for series in ESIOS_SERIES:
+        indicator_id = int(series["Indicador"])
+        logical_name = str(series["Serie"])
+        payload = fetch_esios_indicator_payload(
+            indicator_id,
+            start_date=anchor_start.isoformat(),
+            end_date=anchor_end.isoformat(),
+            settings=resolved,
+        )
+        file_path = esios_dir / f"{indicator_id}_{logical_name}.json"
+        file_path.write_text(
+            json.dumps(payload, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        row_count = len(payload.get("indicator", {}).get("values", []))
+        summary["esios"]["series_downloaded"] += 1
+        summary["esios"]["rows_downloaded"] += row_count
+        summary["esios"]["files"].append(
+            {
+                "indicator_id": indicator_id,
+                "logical_name": logical_name,
+                "rows": row_count,
+                "path": str(file_path),
+                "values_updated_at": payload.get("indicator", {}).get("values_updated_at"),
+            }
+        )
+
+    if weather_download_mode == "historical-bulk":
+        for point in resolved.open_meteo_points:
+            latitude, longitude = parse_point_label(point)
+            point_dir = weather_dir / point.replace(",", "_")
+            point_dir.mkdir(parents=True, exist_ok=True)
+            for chunk_start, chunk_end in date_windows(
+                anchor_start,
+                anchor_end,
+                chunk_days=weather_chunk_days,
+            ):
+                file_path = point_dir / f"{chunk_start.isoformat()}_{chunk_end.isoformat()}.json"
+                summary["open_meteo"]["requests_requested"] += 1
+                try:
+                    payload = fetch_open_meteo_historical_payload(
+                        latitude=latitude,
+                        longitude=longitude,
+                        start_date=chunk_start.isoformat(),
+                        end_date=chunk_end.isoformat(),
+                    )
+                    file_path.write_text(
+                        json.dumps(payload, ensure_ascii=False, indent=2),
+                        encoding="utf-8",
+                    )
+                    row_count = len(payload.get("hourly", {}).get("time", []))
+                    summary["open_meteo"]["requests_downloaded"] += 1
+                    summary["open_meteo"]["rows_downloaded"] += row_count
+                    summary["open_meteo"]["files"].append(
+                        {
+                            "point": point,
+                            "start_date": chunk_start.isoformat(),
+                            "end_date": chunk_end.isoformat(),
+                            "rows": row_count,
+                            "source_endpoint": payload.get("source_endpoint"),
+                            "path": str(file_path),
+                        }
+                    )
+                except Exception as error:
+                    summary["open_meteo"]["failures"].append(
+                        {
+                            "point": point,
+                            "start_date": chunk_start.isoformat(),
+                            "end_date": chunk_end.isoformat(),
+                            "error_type": type(error).__name__,
+                            "error": str(error),
+                        }
+                    )
+    elif weather_download_mode == "single-runs-daily":
+        for run_date in iter_date_range(anchor_start, anchor_end):
+            run_iso = f"{run_date.isoformat()}T{weather_run_hour}"
+            for point in resolved.open_meteo_points:
+                latitude, longitude = parse_point_label(point)
+                summary["open_meteo"]["runs_requested"] += 1
+                point_dir = weather_dir / point.replace(",", "_")
+                point_dir.mkdir(parents=True, exist_ok=True)
+                file_path = point_dir / f"{run_date.isoformat()}.json"
+                try:
+                    payload = fetch_open_meteo_run_payload(
+                        latitude=latitude,
+                        longitude=longitude,
+                        run=run_iso,
+                        forecast_days=2,
+                    )
+                    file_path.write_text(
+                        json.dumps(payload, ensure_ascii=False, indent=2),
+                        encoding="utf-8",
+                    )
+                    row_count = len(payload.get("hourly", {}).get("time", []))
+                    summary["open_meteo"]["runs_downloaded"] += 1
+                    summary["open_meteo"]["rows_downloaded"] += row_count
+                    summary["open_meteo"]["files"].append(
+                        {
+                            "point": point,
+                            "run": run_iso,
+                            "rows": row_count,
+                            "source_endpoint": payload.get("source_endpoint"),
+                            "path": str(file_path),
+                        }
+                    )
+                except Exception as error:
+                    summary["open_meteo"]["failures"].append(
+                        {
+                            "point": point,
+                            "run": run_iso,
+                            "error_type": type(error).__name__,
+                            "error": str(error),
+                        }
+                    )
+    else:
+        raise ValueError(
+            "weather_download_mode debe ser 'historical-bulk' o 'single-runs-daily'."
+        )
+
+    for trading_date in iter_date_range(anchor_start, anchor_end):
+        summary["omie"]["days_requested"] += 1
+        try:
+            filename, payload = fetch_omie_file(trading_date, settings=resolved)
+            file_path = omie_dir / filename
+            file_path.write_bytes(payload)
+            lines = payload.decode("utf-8-sig", errors="replace").splitlines()
+            row_count = sum(
+                1
+                for line in lines
+                if line.strip() and line[0].isdigit()
+            )
+            summary["omie"]["days_downloaded"] += 1
+            summary["omie"]["rows_downloaded"] += row_count
+            summary["omie"]["files"].append(
+                {
+                    "trading_date": trading_date.isoformat(),
+                    "filename": filename,
+                    "rows": row_count,
+                    "path": str(file_path),
+                }
+            )
+        except Exception as error:
+            summary["omie"]["failures"].append(
+                {
+                    "trading_date": trading_date.isoformat(),
+                    "error_type": type(error).__name__,
+                    "error": str(error),
+                }
+            )
+
+    summary_path = smoke_dir / "summary.json"
+    summary_path.write_text(
+        json.dumps(summary, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+    summary["summary_path"] = str(summary_path)
+
+    connection = open_sqlite_connection(resolved)
+    try:
+        initialize_database(connection)
+        save_notebook_artifact(
+            connection,
+            notebook_key,
+            artifact_name,
+            summary,
+        )
+    finally:
+        connection.close()
+
+    return summary
+
+
+# ---------------------------------------------------------------------------
 # Notebook presentation helpers
 # ---------------------------------------------------------------------------
 
@@ -909,9 +1460,15 @@ __all__ = [
     "checkpoint_exists",
     "cosine_latitude_weights",
     "derive_relative_humidity",
+    "download_recent_api_smoke",
     "display_table",
     "ensure_runtime_dirs",
+    "fetch_esios_indicator_payload",
+    "fetch_open_meteo_historical_payload",
+    "fetch_open_meteo_run_payload",
+    "fetch_omie_file",
     "initialize_database",
+    "iter_date_range",
     "load_env_file",
     "load_notebook_artifact",
     "load_predictions_bundle",
@@ -932,12 +1489,17 @@ __all__ = [
     "load_conclusions_summary",
     "open_sqlite_connection",
     "parse_iso_datetime",
+    "parse_iso_date",
     "peninsular_calendar_features",
     "project_root",
     "project_summary_payload",
+    "request_bytes",
+    "request_json",
     "records_shape",
     "save_notebook_artifact",
     "season_from_month",
+    "subtract_calendar_months",
     "to_timezone_iso",
     "to_utc_iso",
+    "weather_point_offsets",
 ]
