@@ -42,7 +42,7 @@ El resto de variables ya vienen con los valores base del proyecto:
 - `OMIE_BASE_URL=https://www.omie.es/es`
 - `OPEN_METEO_POINTS=43.36,-8.41;43.46,-3.80;42.34,-3.70;41.65,-4.72;41.65,-0.88;41.62,0.62;40.42,-3.70;39.47,-6.37;39.47,-0.38;37.39,-5.99;37.99,-1.13;36.84,-2.46`
 - `PENINSULAR_TIMEZONE=Europe/Madrid`
-- `TRAINING_START=2021-01-01`
+- `TRAINING_START=2024-01-01`
 - `TRAINING_END=2026-04-06`
 - `DB_PATH=./data/tfg.db`
 
@@ -127,3 +127,15 @@ La salida esperada tras ejecutar el notebook 01 es:
 ```text
 [('01_fuentes_y_contexto', 'contexto_inicial', 1)]
 ```
+
+## Contrato canonico del bloque 01-06
+
+El bloque principal del TFG trabaja con una unica ventana oficial:
+
+- `TRAINING_START=2024-01-01`
+- `TRAINING_END=2026-04-06`
+
+Las series `P48` de ESIOS se tratan como series trimestrales de energia y se
+convierten a un equivalente horario comparable antes de persistirse en
+`value_mw`. Las series `real` y `forecast_oficial` mantienen una agregacion
+horaria por media de potencia.

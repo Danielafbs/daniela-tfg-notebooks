@@ -7,6 +7,7 @@ import os
 import re
 import sqlite3
 import time
+import unicodedata
 import urllib.parse
 import urllib.request
 from dataclasses import asdict, dataclass
@@ -14,7 +15,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterable, Sequence
 from urllib.error import HTTPError, URLError
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 
 # ---------------------------------------------------------------------------
@@ -129,7 +130,7 @@ def load_settings() -> ProjectSettings:
         omie_base_url=os.getenv("OMIE_BASE_URL", "https://www.omie.es/es"),
         open_meteo_points=points,
         peninsular_timezone=os.getenv("PENINSULAR_TIMEZONE", "Europe/Madrid"),
-        training_start=os.getenv("TRAINING_START", "2021-01-01"),
+        training_start=os.getenv("TRAINING_START", "2024-01-01"),
         training_end=os.getenv("TRAINING_END", "2026-04-06"),
         db_path=db_path,
     )
@@ -180,15 +181,27 @@ def iter_date_range(start_date: date, end_date: date) -> list[date]:
     return [start_date + timedelta(days=offset) for offset in range(total_days + 1)]
 
 
-def date_windows(start_date: date, end_date: date, *, chunk_days: int = 90) -> list[tuple[date, date]]:
+def date_windows(
+    start_date: date,
+    end_date: date,
+    *,
+    chunk_days: int = 90,
+    overlap_days: int = 0,
+) -> list[tuple[date, date]]:
     if chunk_days <= 0:
         raise ValueError("chunk_days debe ser positivo.")
+    if overlap_days < 0:
+        raise ValueError("overlap_days no puede ser negativo.")
+    if overlap_days >= chunk_days:
+        raise ValueError("overlap_days debe ser menor que chunk_days.")
     windows: list[tuple[date, date]] = []
     current = start_date
     while current <= end_date:
         chunk_end = min(current + timedelta(days=chunk_days - 1), end_date)
         windows.append((current, chunk_end))
-        current = chunk_end + timedelta(days=1)
+        if chunk_end >= end_date:
+            break
+        current = chunk_end + timedelta(days=1 - overlap_days)
     return windows
 
 
@@ -310,6 +323,81 @@ WEEKDAY_NAMES_ES: tuple[str, ...] = (
     "domingo",
 )
 
+SERIES_SEMANTICS: dict[str, dict[str, str | int]] = {
+    "solar_pv_real_peninsular": {
+        "Target": "solar",
+        "Familia": "real",
+        "source_magnitude": "Potencia",
+        "source_resolution_minutes": 5,
+        "hourly_conversion_rule": "mean_subhourly_power_samples",
+        "comparable_unit": "MW",
+    },
+    "solar_pv_forecast": {
+        "Target": "solar",
+        "Familia": "forecast_oficial",
+        "source_magnitude": "Potencia",
+        "source_resolution_minutes": 15,
+        "hourly_conversion_rule": "mean_quarter_hour_power_samples",
+        "comparable_unit": "MW",
+    },
+    "solar_pv_p48": {
+        "Target": "solar",
+        "Familia": "p48",
+        "source_magnitude": "Energia",
+        "source_resolution_minutes": 15,
+        "hourly_conversion_rule": "sum_quarter_hour_energy_to_hourly_average_power_equivalent",
+        "comparable_unit": "MW",
+    },
+    "wind_real_peninsular": {
+        "Target": "eolica",
+        "Familia": "real",
+        "source_magnitude": "Potencia",
+        "source_resolution_minutes": 5,
+        "hourly_conversion_rule": "mean_subhourly_power_samples",
+        "comparable_unit": "MW",
+    },
+    "wind_forecast": {
+        "Target": "eolica",
+        "Familia": "forecast_oficial",
+        "source_magnitude": "Potencia",
+        "source_resolution_minutes": 15,
+        "hourly_conversion_rule": "mean_quarter_hour_power_samples",
+        "comparable_unit": "MW",
+    },
+    "wind_p48": {
+        "Target": "eolica",
+        "Familia": "p48",
+        "source_magnitude": "Energia",
+        "source_resolution_minutes": 15,
+        "hourly_conversion_rule": "sum_quarter_hour_energy_to_hourly_average_power_equivalent",
+        "comparable_unit": "MW",
+    },
+    "demand_real_peninsular": {
+        "Target": "demanda",
+        "Familia": "real",
+        "source_magnitude": "Potencia",
+        "source_resolution_minutes": 5,
+        "hourly_conversion_rule": "mean_subhourly_power_samples",
+        "comparable_unit": "MW",
+    },
+    "demand_forecast": {
+        "Target": "demanda",
+        "Familia": "forecast_oficial",
+        "source_magnitude": "Potencia",
+        "source_resolution_minutes": 15,
+        "hourly_conversion_rule": "mean_quarter_hour_power_samples",
+        "comparable_unit": "MW",
+    },
+    "demand_p48": {
+        "Target": "demanda",
+        "Familia": "p48",
+        "source_magnitude": "Energia",
+        "source_resolution_minutes": 15,
+        "hourly_conversion_rule": "sum_quarter_hour_energy_to_hourly_average_power_equivalent",
+        "comparable_unit": "MW",
+    },
+}
+
 
 def parse_point_label(point: str) -> tuple[float, float]:
     lat_raw, lon_raw = point.split(",", 1)
@@ -361,7 +449,7 @@ def build_source_overview_rows(settings: ProjectSettings) -> list[dict[str, str]
             "Fuente": "ESIOS (REE)",
             "Rol": "Series objetivo y benchmarks oficiales",
             "Cobertura": f"{settings.training_start} a {settings.training_end}",
-            "Notas": "Solar, eolica y demanda peninsular; real, forecast oficial y P48.",
+            "Notas": "Solar, eolica y demanda peninsular; real y forecast en potencia, P48 en energia trimestral reescalada a comparable horario.",
         },
         {
             "Fuente": "Open-Meteo single-runs",
@@ -420,8 +508,8 @@ def build_temporal_contract_rows() -> list[dict[str, str]]:
         {
             "Fuente": "ESIOS forecast y P48",
             "Resolucion": "15 min",
-            "Contrato temporal": "Benchmarks ex-ante oficiales por target.",
-            "Riesgo controlado": "Se comparan como baseline, no como verdad observada.",
+            "Contrato temporal": "Benchmarks ex-ante oficiales por target; forecast en potencia y P48 convertido a equivalente horario comparable.",
+            "Riesgo controlado": "Se comparan como baseline, no como verdad observada, y la semantica P48 se documenta explicitamente.",
         },
         {
             "Fuente": "Open-Meteo single-runs",
@@ -520,11 +608,108 @@ def parse_iso_datetime(value: str) -> datetime:
     return parsed
 
 
-def to_timezone_iso(value: str | datetime, timezone_name: str) -> str:
+def _last_weekday_of_month(year: int, month: int, weekday: int) -> date:
+    if month == 12:
+        next_month = date(year + 1, 1, 1)
+    else:
+        next_month = date(year, month + 1, 1)
+    current = next_month - timedelta(days=1)
+    while current.weekday() != weekday:
+        current -= timedelta(days=1)
+    return current
+
+
+def _europe_madrid_is_dst_utc(value: datetime) -> bool:
+    utc_value = value.astimezone(timezone.utc)
+    year = utc_value.year
+    dst_start_utc = datetime.combine(
+        _last_weekday_of_month(year, 3, 6),
+        datetime.min.time(),
+        tzinfo=timezone.utc,
+    ).replace(hour=1)
+    dst_end_utc = datetime.combine(
+        _last_weekday_of_month(year, 10, 6),
+        datetime.min.time(),
+        tzinfo=timezone.utc,
+    ).replace(hour=1)
+    return dst_start_utc <= utc_value < dst_end_utc
+
+
+def _europe_madrid_tzinfo_for_utc(value: datetime) -> timezone:
+    is_dst = _europe_madrid_is_dst_utc(value)
+    offset_hours = 2 if is_dst else 1
+    return timezone(
+        timedelta(hours=offset_hours),
+        name="CEST" if is_dst else "CET",
+    )
+
+
+def _europe_madrid_tzinfo_for_local(value: datetime) -> timezone:
+    if value.tzinfo is not None:
+        raise ValueError("Se esperaba un datetime naive para localizar Europe/Madrid.")
+
+    dst_start = _last_weekday_of_month(value.year, 3, 6)
+    dst_end = _last_weekday_of_month(value.year, 10, 6)
+
+    if value.date() < dst_start or value.date() > dst_end:
+        offset_hours = 1
+        is_dst = False
+    elif dst_start < value.date() < dst_end:
+        offset_hours = 2
+        is_dst = True
+    elif value.date() == dst_start:
+        offset_hours = 2 if value.hour >= 3 else 1
+        is_dst = value.hour >= 3
+    else:
+        offset_hours = 2 if value.hour < 3 else 1
+        is_dst = value.hour < 3
+
+    return timezone(
+        timedelta(hours=offset_hours),
+        name="CEST" if is_dst else "CET",
+    )
+
+
+def resolve_timezone(timezone_name: str, *, reference_utc: datetime | None = None) -> timezone:
+    try:
+        return ZoneInfo(timezone_name)
+    except ZoneInfoNotFoundError:
+        if timezone_name == "UTC":
+            return timezone.utc
+        if timezone_name != "Europe/Madrid" or reference_utc is None:
+            raise
+        return _europe_madrid_tzinfo_for_utc(reference_utc)
+
+
+def localize_datetime(value: datetime, timezone_name: str) -> datetime:
+    if value.tzinfo is not None:
+        raise ValueError("Se esperaba un datetime naive.")
+    try:
+        return value.replace(tzinfo=ZoneInfo(timezone_name))
+    except ZoneInfoNotFoundError:
+        if timezone_name == "UTC":
+            return value.replace(tzinfo=timezone.utc)
+        if timezone_name != "Europe/Madrid":
+            raise
+        return value.replace(tzinfo=_europe_madrid_tzinfo_for_local(value))
+
+
+def to_timezone_datetime(value: str | datetime, timezone_name: str) -> datetime:
     parsed = parse_iso_datetime(value) if isinstance(value, str) else value
     if parsed.tzinfo is None:
         raise ValueError("Datetime sin timezone explicita.")
-    return parsed.astimezone(ZoneInfo(timezone_name)).isoformat()
+    if timezone_name == "UTC":
+        return parsed.astimezone(timezone.utc)
+    return parsed.astimezone(
+        resolve_timezone(
+            timezone_name,
+            reference_utc=parsed.astimezone(timezone.utc),
+        )
+    )
+
+
+def to_timezone_iso(value: str | datetime, timezone_name: str) -> str:
+    return to_timezone_datetime(value, timezone_name).isoformat()
 
 
 def to_utc_iso(value: str | datetime) -> str:
@@ -540,6 +725,264 @@ def derive_relative_humidity(temperature_c: float, dew_point_c: float) -> float:
     gamma_t = (a * temperature_c) / (b + temperature_c)
     gamma_td = (a * dew_point_c) / (b + dew_point_c)
     return round(100 * math.exp(gamma_td - gamma_t), 2)
+
+
+def mean(values: Sequence[float]) -> float:
+    if not values:
+        raise ValueError("mean requiere al menos un valor.")
+    return round(sum(values) / len(values), 2)
+
+
+def dedupe_rows(
+    rows: Sequence[dict[str, Any]],
+    *,
+    key_fields: Sequence[str],
+) -> tuple[list[dict[str, Any]], int]:
+    seen: set[tuple[str, ...]] = set()
+    unique_rows: list[dict[str, Any]] = []
+    duplicate_count = 0
+    for row in rows:
+        key = tuple(str(row.get(field, "")).strip() for field in key_fields)
+        if key in seen:
+            duplicate_count += 1
+            continue
+        seen.add(key)
+        unique_rows.append(dict(row))
+    return unique_rows, duplicate_count
+
+
+def floor_to_hour_iso(value: str | datetime) -> str:
+    parsed = parse_iso_datetime(value) if isinstance(value, str) else value
+    if parsed.tzinfo is None:
+        raise ValueError("Datetime sin timezone explicita.")
+    return parsed.astimezone(timezone.utc).replace(
+        minute=0,
+        second=0,
+        microsecond=0,
+    ).isoformat()
+
+
+def infer_esios_issue_time_utc(
+    valid_time_utc: str,
+    family: str,
+    *,
+    timezone_name: str = "Europe/Madrid",
+) -> str:
+    if family == "real":
+        return "observado"
+    if family not in {"forecast_oficial", "p48"}:
+        raise ValueError(f"Familia ESIOS no soportada: {family}")
+
+    localized = to_timezone_datetime(valid_time_utc, timezone_name)
+    anchor_day = localized.date() - timedelta(days=1)
+    anchor_local_naive = localized.replace(
+        year=anchor_day.year,
+        month=anchor_day.month,
+        day=anchor_day.day,
+        hour=12 if family == "forecast_oficial" else 20,
+        minute=0,
+        second=0,
+        microsecond=0,
+        tzinfo=None,
+    )
+    anchor = localize_datetime(anchor_local_naive, timezone_name)
+    return anchor.astimezone(timezone.utc).isoformat()
+
+
+def normalize_esios_magnitude_name(value: Any) -> str:
+    if value is None:
+        return ""
+    normalized = (
+        unicodedata.normalize("NFKD", str(value).strip())
+        .encode("ascii", "ignore")
+        .decode("ascii")
+        .lower()
+    )
+    replacements = {
+        "energía": "Energia",
+        "energia": "Energia",
+        "potencia": "Potencia",
+    }
+    return replacements.get(normalized, str(value).strip())
+
+
+def extract_esios_indicator_magnitude(payload: dict[str, Any]) -> str:
+    indicator = payload.get("indicator", {})
+    raw_magnitude = indicator.get("magnitud")
+    if isinstance(raw_magnitude, list) and raw_magnitude:
+        first = raw_magnitude[0]
+        if isinstance(first, dict):
+            candidate = first.get("name") or first.get("descripcion") or first.get("short_name")
+            return normalize_esios_magnitude_name(candidate)
+        return normalize_esios_magnitude_name(first)
+    if isinstance(raw_magnitude, dict):
+        candidate = raw_magnitude.get("name") or raw_magnitude.get("descripcion") or raw_magnitude.get("short_name")
+        return normalize_esios_magnitude_name(candidate)
+    return normalize_esios_magnitude_name(raw_magnitude)
+
+
+def expected_energy_raw_rows_per_hour(family: str) -> int:
+    return 12 if family == "real" else 4
+
+
+def aggregate_energy_hourly_bucket(
+    bucket_values: Sequence[float],
+    *,
+    hourly_conversion_rule: str,
+) -> tuple[float, str]:
+    if hourly_conversion_rule == "sum_quarter_hour_energy_to_hourly_average_power_equivalent":
+        return (sum(bucket_values), "suma_horaria_equivalente")
+    if hourly_conversion_rule in {
+        "mean_subhourly_power_samples",
+        "mean_quarter_hour_power_samples",
+    }:
+        return (mean(bucket_values), "media_horaria")
+    raise ValueError(f"Regla de conversion horaria no soportada: {hourly_conversion_rule}")
+
+
+def extract_esios_raw_rows(
+    payload: dict[str, Any],
+    *,
+    logical_name: str,
+    timezone_name: str = "Europe/Madrid",
+) -> list[dict[str, Any]]:
+    semantics = SERIES_SEMANTICS[logical_name]
+    source_magnitude = extract_esios_indicator_magnitude(payload) or str(semantics["source_magnitude"])
+    values = payload.get("indicator", {}).get("values", [])
+    rows: list[dict[str, Any]] = []
+    for item in values:
+        raw_timestamp = item.get("datetime_utc") or item.get("tz_time") or item.get("datetime")
+        value = item.get("value")
+        if raw_timestamp is None or value is None:
+            continue
+        raw_timestamp_utc = to_utc_iso(raw_timestamp)
+        rows.append(
+            {
+                "Serie": logical_name,
+                "Target": semantics["Target"],
+                "Familia": semantics["Familia"],
+                "source_magnitude": source_magnitude,
+                "source_resolution_minutes": str(semantics["source_resolution_minutes"]),
+                "hourly_conversion_rule": semantics["hourly_conversion_rule"],
+                "comparable_unit": semantics["comparable_unit"],
+                "raw_timestamp": raw_timestamp_utc,
+                "issue_time": infer_esios_issue_time_utc(
+                    raw_timestamp_utc,
+                    str(semantics["Familia"]),
+                    timezone_name=timezone_name,
+                ),
+                "value": str(value),
+                "unit": str(semantics["comparable_unit"]),
+            }
+        )
+    return rows
+
+
+def normalize_open_meteo_hour(value: str) -> str:
+    parsed = datetime.fromisoformat(value)
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc).isoformat()
+
+
+def extract_open_meteo_raw_rows(
+    payload: dict[str, Any],
+    *,
+    point_label: str,
+    requested_run_utc: str,
+    keep_date_utc: str,
+) -> tuple[list[dict[str, Any]], int]:
+    hourly = payload.get("hourly", {})
+    times = hourly.get("time", [])
+    numeric_fields = [
+        "temperature_2m",
+        "dew_point_2m",
+        "wind_speed_10m",
+        "wind_speed_100m",
+        "wind_direction_10m",
+        "wind_direction_100m",
+        "precipitation",
+        "surface_pressure",
+        "cloud_cover",
+        "shortwave_radiation",
+    ]
+    rows: list[dict[str, Any]] = []
+    dropped_missing = 0
+    for idx, time_value in enumerate(times):
+        valid_time_utc = normalize_open_meteo_hour(time_value)
+        if valid_time_utc[:10] != keep_date_utc:
+            continue
+        values: dict[str, float] = {}
+        missing_required = False
+        for field in numeric_fields:
+            series = hourly.get(field, [])
+            field_value = series[idx] if idx < len(series) else None
+            if field_value is None:
+                missing_required = True
+                break
+            values[field] = float(field_value)
+        if missing_required:
+            dropped_missing += 1
+            continue
+        rows.append(
+            {
+                "Punto": point_label,
+                "run_time": requested_run_utc,
+                "valid_time": valid_time_utc,
+                **values,
+            }
+        )
+    return rows, dropped_missing
+
+
+def extract_open_meteo_historical_rows(
+    payload: dict[str, Any],
+    *,
+    point_label: str,
+    weather_run_hour: str = "00:00",
+) -> tuple[list[dict[str, Any]], int]:
+    hourly = payload.get("hourly", {})
+    times = hourly.get("time", [])
+    numeric_fields = [
+        "temperature_2m",
+        "dew_point_2m",
+        "wind_speed_10m",
+        "wind_speed_100m",
+        "wind_direction_10m",
+        "wind_direction_100m",
+        "precipitation",
+        "surface_pressure",
+        "cloud_cover",
+        "shortwave_radiation",
+    ]
+    rows: list[dict[str, Any]] = []
+    dropped_missing = 0
+    run_hour = weather_run_hour if len(weather_run_hour) == 5 else weather_run_hour[:5]
+    for idx, time_value in enumerate(times):
+        valid_time_utc = normalize_open_meteo_hour(time_value)
+        values: dict[str, float] = {}
+        missing_required = False
+        for field in numeric_fields:
+            series = hourly.get(field, [])
+            field_value = series[idx] if idx < len(series) else None
+            if field_value is None:
+                missing_required = True
+                break
+            values[field] = float(field_value)
+        if missing_required:
+            dropped_missing += 1
+            continue
+
+        run_time_utc = f"{valid_time_utc[:10]}T{run_hour}:00+00:00"
+        rows.append(
+            {
+                "Punto": point_label,
+                "run_time": run_time_utc,
+                "valid_time": valid_time_utc,
+                **values,
+            }
+        )
+    return rows, dropped_missing
 
 
 def records_shape(records: Sequence[dict[str, Any]]) -> tuple[int, int]:
@@ -583,10 +1026,7 @@ def peninsular_calendar_features(
     *,
     timezone_name: str = "Europe/Madrid",
 ) -> dict[str, Any]:
-    parsed = parse_iso_datetime(value) if isinstance(value, str) else value
-    if parsed.tzinfo is None:
-        raise ValueError("Datetime sin timezone explicita.")
-    localized = parsed.astimezone(ZoneInfo(timezone_name))
+    localized = to_timezone_datetime(value, timezone_name)
     month = localized.month
     weekday = localized.weekday()
     return {
@@ -645,6 +1085,502 @@ def build_joint_hourly_dataset(
             )
         )
     return ordered_rows
+
+
+def standardize_energy_rows(
+    rows: Sequence[dict[str, Any]],
+    settings: ProjectSettings,
+) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
+    deduped_rows, duplicate_count = dedupe_rows(
+        rows,
+        key_fields=("Serie", "Target", "Familia", "raw_timestamp", "issue_time", "value"),
+    )
+    grouped: dict[tuple[str, str, str, str], list[float]] = {}
+    metadata_by_key: dict[tuple[str, str, str, str], dict[str, Any]] = {}
+    solar_p48_night_zero_imputations = 0
+    source_magnitude_mismatches = 0
+    source_resolution_mismatches = 0
+
+    def should_impute_solar_p48_zero(
+        serie: str,
+        familia: str,
+        valid_time_utc: str,
+        values: Sequence[float],
+    ) -> bool:
+        if serie != "solar_pv_p48" or familia != "p48" or len(values) >= 4:
+            return False
+
+        local_hour = parse_iso_datetime(
+            to_timezone_iso(valid_time_utc, settings.peninsular_timezone)
+        ).hour
+        safe_night_hours = {21, 22, 23, 0, 1, 2, 3, 4, 5, 6}
+        return local_hour in safe_night_hours and max(values, default=0.0) <= 20.0
+
+    for row in deduped_rows:
+        expected_semantics = SERIES_SEMANTICS[str(row["Serie"])]
+        if normalize_esios_magnitude_name(row.get("source_magnitude")) != normalize_esios_magnitude_name(
+            expected_semantics["source_magnitude"]
+        ):
+            source_magnitude_mismatches += 1
+        if int(str(row.get("source_resolution_minutes", 0))) != int(expected_semantics["source_resolution_minutes"]):
+            source_resolution_mismatches += 1
+        bucket_utc = floor_to_hour_iso(str(row["raw_timestamp"]))
+        group_key = (
+            str(row["Serie"]),
+            str(row["Target"]),
+            str(row["Familia"]),
+            bucket_utc,
+        )
+        grouped.setdefault(group_key, []).append(float(str(row["value"]).strip()))
+        metadata_by_key[group_key] = row
+
+    clean_rows: list[dict[str, Any]] = []
+    for group_key in sorted(grouped):
+        serie, target, familia, valid_time_utc = group_key
+        source_row = metadata_by_key[group_key]
+        bucket_values = grouped[group_key]
+        issue_time_utc = (
+            "observado"
+            if source_row["issue_time"] == "observado"
+            else to_utc_iso(str(source_row["issue_time"]))
+        )
+        hourly_conversion_rule = str(source_row["hourly_conversion_rule"])
+        source_magnitude = normalize_esios_magnitude_name(source_row.get("source_magnitude"))
+        value_mw, aggregation_rule = aggregate_energy_hourly_bucket(
+            bucket_values,
+            hourly_conversion_rule=hourly_conversion_rule,
+        )
+        if should_impute_solar_p48_zero(serie, familia, valid_time_utc, bucket_values):
+            value_mw = 0.0
+            aggregation_rule = "imputacion_cero_nocturno_solar_p48"
+            solar_p48_night_zero_imputations += 1
+        clean_rows.append(
+            {
+                "Serie": serie,
+                "Target": target,
+                "Familia": familia,
+                "valid_time_utc": valid_time_utc,
+                "valid_time_peninsular": to_timezone_iso(
+                    valid_time_utc,
+                    settings.peninsular_timezone,
+                ),
+                "issue_time_utc": issue_time_utc,
+                "source_magnitude": source_magnitude,
+                "source_resolution_minutes": int(source_row["source_resolution_minutes"]),
+                "hourly_conversion_rule": hourly_conversion_rule,
+                "comparable_unit": str(source_row["comparable_unit"]),
+                "resolution_minutes": 60,
+                "aggregation_rule": aggregation_rule,
+                "value_mw": value_mw,
+                "n_raw_rows": len(bucket_values),
+            }
+        )
+
+    quality_rows = [
+        {"Bloque": "energia", "Indicador": "filas raw", "Valor": str(len(rows))},
+        {
+            "Bloque": "energia",
+            "Indicador": "duplicados eliminados",
+            "Valor": str(duplicate_count),
+        },
+        {
+            "Bloque": "energia",
+            "Indicador": "filas limpias horarias",
+            "Valor": str(len(clean_rows)),
+        },
+        {
+            "Bloque": "energia",
+            "Indicador": "filas raw con magnitud fuente inesperada",
+            "Valor": str(source_magnitude_mismatches),
+        },
+        {
+            "Bloque": "energia",
+            "Indicador": "filas raw con resolucion fuente inesperada",
+            "Valor": str(source_resolution_mismatches),
+        },
+        {
+            "Bloque": "energia",
+            "Indicador": "filas solar_p48 imputadas a cero por parcial nocturno",
+            "Valor": str(solar_p48_night_zero_imputations),
+        },
+    ]
+    return clean_rows, quality_rows
+
+
+def standardize_weather_rows(
+    rows: Sequence[dict[str, Any]],
+    settings: ProjectSettings,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, str]]]:
+    deduped_rows, duplicate_count = dedupe_rows(
+        rows,
+        key_fields=("Punto", "run_time", "valid_time", "temperature_2m", "dew_point_2m"),
+    )
+    point_rows: list[dict[str, Any]] = []
+    numeric_fields = [
+        "temperature_2m",
+        "dew_point_2m",
+        "wind_speed_10m",
+        "wind_speed_100m",
+        "wind_direction_10m",
+        "wind_direction_100m",
+        "precipitation",
+        "surface_pressure",
+        "cloud_cover",
+        "shortwave_radiation",
+    ]
+    for row in deduped_rows:
+        cleaned = {
+            "Punto": row["Punto"],
+            "run_time_utc": to_utc_iso(str(row["run_time"])),
+            "valid_time_utc": to_utc_iso(str(row["valid_time"])),
+            "valid_time_peninsular": to_timezone_iso(
+                str(row["valid_time"]),
+                settings.peninsular_timezone,
+            ),
+        }
+        for field in numeric_fields:
+            cleaned[field] = float(str(row[field]).strip())
+        cleaned["relative_humidity"] = derive_relative_humidity(
+            cleaned["temperature_2m"],
+            cleaned["dew_point_2m"],
+        )
+        point_rows.append(cleaned)
+
+    weights = {
+        row["Punto"]: float(row["Peso"])
+        for row in cosine_latitude_weights(settings.open_meteo_points)
+    }
+    aggregated_fields = [
+        "temperature_2m",
+        "dew_point_2m",
+        "wind_speed_10m",
+        "wind_speed_100m",
+        "precipitation",
+        "surface_pressure",
+        "cloud_cover",
+        "shortwave_radiation",
+        "relative_humidity",
+    ]
+    buckets: dict[str, list[dict[str, Any]]] = {}
+    for row in point_rows:
+        buckets.setdefault(str(row["valid_time_utc"]), []).append(row)
+
+    peninsular_rows: list[dict[str, Any]] = []
+    for valid_time_utc in sorted(buckets):
+        bucket = buckets[valid_time_utc]
+        available_weight = sum(weights[row["Punto"]] for row in bucket)
+        if available_weight <= 0:
+            continue
+        aggregated = {
+            "run_time_utc": min(row["run_time_utc"] for row in bucket),
+            "valid_time_utc": valid_time_utc,
+            "valid_time_peninsular": to_timezone_iso(
+                valid_time_utc,
+                settings.peninsular_timezone,
+            ),
+            "aggregation_rule": "media_ponderada_coseno_latitud",
+            "n_points": len(bucket),
+        }
+        for field in aggregated_fields:
+            aggregated[field] = round(
+                sum(
+                    row[field] * (weights[row["Punto"]] / available_weight)
+                    for row in bucket
+                ),
+                2,
+            )
+        peninsular_rows.append(aggregated)
+
+    quality_rows = [
+        {"Bloque": "weather", "Indicador": "filas raw", "Valor": str(len(rows))},
+        {
+            "Bloque": "weather",
+            "Indicador": "duplicados eliminados",
+            "Valor": str(duplicate_count),
+        },
+        {
+            "Bloque": "weather",
+            "Indicador": "filas limpias por punto",
+            "Valor": str(len(point_rows)),
+        },
+        {
+            "Bloque": "weather",
+            "Indicador": "filas agregadas peninsulares",
+            "Valor": str(len(peninsular_rows)),
+        },
+    ]
+    return point_rows, peninsular_rows, quality_rows
+
+
+def duplicate_count(
+    rows: Sequence[dict[str, Any]],
+    *,
+    key_fields: Sequence[str],
+) -> int:
+    _, duplicates = dedupe_rows(rows, key_fields=key_fields)
+    return duplicates
+
+
+def build_ingestion_validation_rows(
+    energy_clean_rows: Sequence[dict[str, Any]],
+    weather_point_rows: Sequence[dict[str, Any]],
+    weather_peninsular_rows: Sequence[dict[str, Any]],
+    *,
+    expected_points: int,
+) -> list[dict[str, str]]:
+    energy_by_series: dict[str, list[dict[str, Any]]] = {}
+    for row in energy_clean_rows:
+        energy_by_series.setdefault(str(row["Serie"]), []).append(row)
+
+    energy_expected_raw_rows = 0
+    energy_unexpected_raw_rows_total = 0
+    energy_unexpected_raw_rows = 0
+    energy_imputed_night_zero_rows = 0
+    energy_boundary_partial_rows = 0
+    series_boundary_hours = {
+        serie: {
+            min(item["valid_time_utc"] for item in group_rows),
+            max(item["valid_time_utc"] for item in group_rows),
+        }
+        for serie, group_rows in energy_by_series.items()
+    }
+
+    def is_boundary_partial(row: dict[str, Any], expected: int) -> bool:
+        observed = int(row["n_raw_rows"])
+        return observed != expected and row["valid_time_utc"] in series_boundary_hours[str(row["Serie"])]
+
+    def is_imputed_solar_p48_night_partial(row: dict[str, Any], expected: int) -> bool:
+        observed = int(row["n_raw_rows"])
+        if observed == expected:
+            return False
+        return row.get("aggregation_rule") == "imputacion_cero_nocturno_solar_p48"
+
+    for row in energy_clean_rows:
+        expected = expected_energy_raw_rows_per_hour(str(row["Familia"]))
+        if int(row["n_raw_rows"]) == expected:
+            energy_expected_raw_rows += 1
+        else:
+            energy_unexpected_raw_rows_total += 1
+            if is_boundary_partial(row, expected):
+                energy_boundary_partial_rows += 1
+                continue
+            if is_imputed_solar_p48_night_partial(row, expected):
+                energy_imputed_night_zero_rows += 1
+                continue
+            energy_unexpected_raw_rows += 1
+
+    energy_common_support = set.intersection(
+        *[
+            {row["valid_time_utc"] for row in group_rows}
+            for group_rows in energy_by_series.values()
+        ]
+    ) if energy_by_series else set()
+
+    weather_horizons = [
+        round(
+            (
+                parse_iso_datetime(row["valid_time_utc"])
+                - parse_iso_datetime(row["run_time_utc"])
+            ).total_seconds() / 3600,
+            2,
+        )
+        for row in weather_point_rows
+    ]
+    weather_common_support = {row["valid_time_utc"] for row in weather_peninsular_rows}
+    shared_support = energy_common_support & weather_common_support
+
+    humidity_out_of_range = sum(
+        1
+        for row in weather_point_rows
+        if float(row["relative_humidity"]) < 0 or float(row["relative_humidity"]) > 100
+    )
+    negative_radiation = sum(
+        1 for row in weather_point_rows if float(row["shortwave_radiation"]) < 0
+    )
+    invalid_cloud_cover = sum(
+        1
+        for row in weather_point_rows
+        if float(row["cloud_cover"]) < 0 or float(row["cloud_cover"]) > 100
+    )
+    energy_magnitude_mismatches = sum(
+        1
+        for row in energy_clean_rows
+        if normalize_esios_magnitude_name(row.get("source_magnitude"))
+        != normalize_esios_magnitude_name(SERIES_SEMANTICS[str(row["Serie"])]["source_magnitude"])
+    )
+    energy_resolution_mismatches = sum(
+        1
+        for row in energy_clean_rows
+        if int(row.get("source_resolution_minutes", 0))
+        != int(SERIES_SEMANTICS[str(row["Serie"])]["source_resolution_minutes"])
+    )
+    energy_negative_values = sum(
+        1 for row in energy_clean_rows if float(row["value_mw"]) < 0
+    )
+    min_points = min((int(row["n_points"]) for row in weather_peninsular_rows), default=0)
+    max_points = max((int(row["n_points"]) for row in weather_peninsular_rows), default=0)
+
+    return [
+        {
+            "Bloque": "validacion",
+            "Indicador": "series energeticas distintas",
+            "Valor": str(len(energy_by_series)),
+        },
+        {
+            "Bloque": "validacion",
+            "Indicador": "filas energia con n_raw_rows esperado",
+            "Valor": str(energy_expected_raw_rows),
+        },
+        {
+            "Bloque": "validacion",
+            "Indicador": "filas energia con n_raw_rows inesperado",
+            "Valor": str(energy_unexpected_raw_rows),
+        },
+        {
+            "Bloque": "validacion",
+            "Indicador": "filas energia solar_p48 imputadas a cero por parcial nocturno",
+            "Valor": str(energy_imputed_night_zero_rows),
+        },
+        {
+            "Bloque": "validacion",
+            "Indicador": "filas energia parciales toleradas por borde de ventana",
+            "Valor": str(energy_boundary_partial_rows),
+        },
+        {
+            "Bloque": "validacion",
+            "Indicador": "filas energia con n_raw_rows inesperado bruto",
+            "Valor": str(energy_unexpected_raw_rows_total),
+        },
+        {
+            "Bloque": "validacion",
+            "Indicador": "duplicados energia limpia",
+            "Valor": str(
+                duplicate_count(
+                    energy_clean_rows,
+                    key_fields=("Serie", "valid_time_utc"),
+                )
+            ),
+        },
+        {
+            "Bloque": "validacion",
+            "Indicador": "duplicados weather punto",
+            "Valor": str(
+                duplicate_count(
+                    weather_point_rows,
+                    key_fields=("Punto", "valid_time_utc"),
+                )
+            ),
+        },
+        {
+            "Bloque": "validacion",
+            "Indicador": "duplicados weather peninsular",
+            "Valor": str(
+                duplicate_count(
+                    weather_peninsular_rows,
+                    key_fields=("valid_time_utc",),
+                )
+            ),
+        },
+        {
+            "Bloque": "validacion",
+            "Indicador": "filas energia negativas",
+            "Valor": str(energy_negative_values),
+        },
+        {
+            "Bloque": "validacion",
+            "Indicador": "filas energia con magnitud fuente inesperada",
+            "Valor": str(energy_magnitude_mismatches),
+        },
+        {
+            "Bloque": "validacion",
+            "Indicador": "filas energia con resolucion fuente inesperada",
+            "Valor": str(energy_resolution_mismatches),
+        },
+        {
+            "Bloque": "validacion",
+            "Indicador": "humidity fuera de rango",
+            "Valor": str(humidity_out_of_range),
+        },
+        {
+            "Bloque": "validacion",
+            "Indicador": "radiacion negativa",
+            "Valor": str(negative_radiation),
+        },
+        {
+            "Bloque": "validacion",
+            "Indicador": "cloud_cover fuera de rango",
+            "Valor": str(invalid_cloud_cover),
+        },
+        {
+            "Bloque": "validacion",
+            "Indicador": "horizonte weather minimo_horas",
+            "Valor": str(min(weather_horizons) if weather_horizons else 0),
+        },
+        {
+            "Bloque": "validacion",
+            "Indicador": "horizonte weather maximo_horas",
+            "Valor": str(max(weather_horizons) if weather_horizons else 0),
+        },
+        {
+            "Bloque": "validacion",
+            "Indicador": "puntos minimos por hora peninsular",
+            "Valor": str(min_points),
+        },
+        {
+            "Bloque": "validacion",
+            "Indicador": "puntos maximos por hora peninsular",
+            "Valor": str(max_points),
+        },
+        {
+            "Bloque": "validacion",
+            "Indicador": "puntos esperados Open-Meteo",
+            "Valor": str(expected_points),
+        },
+        {
+            "Bloque": "validacion",
+            "Indicador": "horas comunes energia",
+            "Valor": str(len(energy_common_support)),
+        },
+        {
+            "Bloque": "validacion",
+            "Indicador": "horas comunes energia-weather",
+            "Valor": str(len(shared_support)),
+        },
+    ]
+
+
+def build_energy_semantics_audit_rows(
+    energy_rows: Sequence[dict[str, Any]],
+) -> list[dict[str, str]]:
+    if not energy_rows:
+        return [
+            {
+                "Serie": "sin_datos",
+                "Familia": "sin_datos",
+                "Magnitud fuente": "sin_datos",
+                "Resolucion fuente (min)": "0",
+                "Regla conversion horaria": "sin_datos",
+                "Unidad comparable": "sin_datos",
+                "Filas": "0",
+            }
+        ]
+
+    rows: list[dict[str, str]] = []
+    for serie in sorted({str(row["Serie"]) for row in energy_rows}):
+        series_rows = [row for row in energy_rows if str(row["Serie"]) == serie]
+        first = series_rows[0]
+        rows.append(
+            {
+                "Serie": serie,
+                "Familia": str(first["Familia"]),
+                "Magnitud fuente": normalize_esios_magnitude_name(first.get("source_magnitude")),
+                "Resolucion fuente (min)": str(first.get("source_resolution_minutes")),
+                "Regla conversion horaria": str(first.get("hourly_conversion_rule")),
+                "Unidad comparable": str(first.get("comparable_unit")),
+                "Filas": str(len(series_rows)),
+            }
+        )
+    return rows
 
 
 # ---------------------------------------------------------------------------
@@ -753,21 +1689,88 @@ def fetch_esios_indicator_payload(
     start_date: str,
     end_date: str,
     settings: ProjectSettings | None = None,
+    chunk_days: int | None = None,
 ) -> dict[str, Any]:
     resolved = settings or load_settings()
     if not resolved.esios_api_key:
         raise ValueError("ESIOS_API_KEY es obligatorio para descargar desde ESIOS.")
-    return request_json(
-        f"https://api.esios.ree.es/indicators/{indicator_id}",
-        params={"start_date": start_date, "end_date": end_date},
-        headers={
-            "Accept": "application/json; application/vnd.esios-api-v2+json",
-            "Content-Type": "application/json",
-            "x-api-key": resolved.esios_api_key,
-            "User-Agent": "daniela-tfg-notebooks/0.1.0",
-        },
-        timeout_s=120.0,
+
+    headers = {
+        "Accept": "application/json; application/vnd.esios-api-v2+json",
+        "Content-Type": "application/json",
+        "x-api-key": resolved.esios_api_key,
+        "User-Agent": "daniela-tfg-notebooks/0.1.0",
+    }
+    url = f"https://api.esios.ree.es/indicators/{indicator_id}"
+
+    if chunk_days is None:
+        return request_json(
+            url,
+            params={"start_date": start_date, "end_date": end_date},
+            headers=headers,
+            timeout_s=120.0,
+            retries=5,
+        )
+
+    start = parse_iso_date(start_date)
+    end = parse_iso_date(end_date)
+    payloads: list[dict[str, Any]] = []
+    requested_windows: list[dict[str, str]] = []
+    seen_values: set[str] = set()
+    merged_values: list[dict[str, Any]] = []
+
+    for chunk_start, chunk_end in date_windows(start, end, chunk_days=chunk_days, overlap_days=1):
+        payload = request_json(
+            url,
+            params={
+                "start_date": chunk_start.isoformat(),
+                "end_date": chunk_end.isoformat(),
+            },
+            headers=headers,
+            timeout_s=120.0,
+            retries=5,
+        )
+        payloads.append(payload)
+        requested_windows.append(
+            {
+                "start_date": chunk_start.isoformat(),
+                "end_date": chunk_end.isoformat(),
+            }
+        )
+        for value_row in payload.get("indicator", {}).get("values", []):
+            fingerprint = json.dumps(value_row, sort_keys=True, ensure_ascii=False)
+            if fingerprint in seen_values:
+                continue
+            seen_values.add(fingerprint)
+            merged_values.append(value_row)
+
+    if not payloads:
+        return {"indicator": {"id": indicator_id, "values": []}, "requested_windows": []}
+
+    merged_payload = dict(payloads[0])
+    merged_indicator = dict(merged_payload.get("indicator", {}))
+    merged_indicator["id"] = merged_indicator.get("id", indicator_id)
+    merged_indicator["values"] = sorted(
+        merged_values,
+        key=lambda item: item.get("datetime_utc")
+        or item.get("tz_time")
+        or item.get("datetime")
+        or "",
     )
+
+    updated_markers = [
+        str(payload.get("indicator", {}).get("values_updated_at", "")).strip()
+        for payload in payloads
+        if payload.get("indicator", {}).get("values_updated_at")
+    ]
+    if updated_markers:
+        merged_indicator["values_updated_at"] = max(updated_markers)
+
+    merged_payload["indicator"] = merged_indicator
+    merged_payload["requested_windows"] = requested_windows
+    merged_payload["chunk_days"] = chunk_days
+    merged_payload["chunk_overlap_days"] = 1
+    return merged_payload
 
 
 def fetch_open_meteo_run_payload(
@@ -825,33 +1828,128 @@ def fetch_open_meteo_run_payload(
         return payload
 
 
+def merge_open_meteo_historical_payloads(
+    payloads: Sequence[dict[str, Any]],
+    *,
+    latitude: float,
+    longitude: float,
+    start_date: str,
+    end_date: str,
+    requested_windows: Sequence[dict[str, str]] | None = None,
+) -> dict[str, Any]:
+    if not payloads:
+        return {
+            "latitude": latitude,
+            "longitude": longitude,
+            "hourly_units": {"time": "iso8601"},
+            "hourly": {"time": []},
+            "requested_start_date": start_date,
+            "requested_end_date": end_date,
+            "requested_windows": list(requested_windows or []),
+            "source_endpoint": "historical-forecast-api",
+            "fallback_used": False,
+            "fallback_reason": None,
+            "issue_time_semantics": "continuous_historical_forecast",
+        }
+
+    merged_payload = dict(payloads[0])
+    merged_hourly = {
+        key: list(value)
+        for key, value in payloads[0].get("hourly", {}).items()
+    }
+    seen_times = set(merged_hourly.get("time", []))
+
+    for payload in payloads[1:]:
+        hourly = payload.get("hourly", {})
+        times = list(hourly.get("time", []))
+        for idx, time_value in enumerate(times):
+            if time_value in seen_times:
+                continue
+            seen_times.add(time_value)
+            merged_hourly.setdefault("time", []).append(time_value)
+            for field, values in hourly.items():
+                if field == "time":
+                    continue
+                merged_hourly.setdefault(field, []).append(values[idx] if idx < len(values) else None)
+
+    merged_payload["hourly"] = merged_hourly
+    merged_payload["requested_start_date"] = start_date
+    merged_payload["requested_end_date"] = end_date
+    merged_payload["requested_windows"] = list(requested_windows or [])
+    merged_payload["source_endpoint"] = "historical-forecast-api"
+    merged_payload["fallback_used"] = False
+    merged_payload["fallback_reason"] = None
+    merged_payload["issue_time_semantics"] = "continuous_historical_forecast"
+    return merged_payload
+
+
 def fetch_open_meteo_historical_payload(
     *,
     latitude: float,
     longitude: float,
     start_date: str,
     end_date: str,
+    chunk_days: int | None = None,
 ) -> dict[str, Any]:
-    payload = request_json(
-        "https://historical-forecast-api.open-meteo.com/v1/forecast",
-        params={
-            "latitude": latitude,
-            "longitude": longitude,
-            "start_date": start_date,
-            "end_date": end_date,
-            "hourly": ",".join(OPEN_METEO_HOURLY_VARIABLES),
-            "timezone": "UTC",
-        },
-        timeout_s=60.0,
-        retries=2,
+    url = "https://historical-forecast-api.open-meteo.com/v1/forecast"
+    base_params = {
+        "latitude": latitude,
+        "longitude": longitude,
+        "hourly": ",".join(OPEN_METEO_HOURLY_VARIABLES),
+        "timezone": "UTC",
+    }
+
+    if chunk_days is None:
+        payload = request_json(
+            url,
+            params={
+                **base_params,
+                "start_date": start_date,
+                "end_date": end_date,
+            },
+            timeout_s=90.0,
+            retries=5,
+        )
+        return merge_open_meteo_historical_payloads(
+            [payload],
+            latitude=latitude,
+            longitude=longitude,
+            start_date=start_date,
+            end_date=end_date,
+        )
+
+    start = parse_iso_date(start_date)
+    end = parse_iso_date(end_date)
+    payloads: list[dict[str, Any]] = []
+    requested_windows: list[dict[str, str]] = []
+
+    for chunk_start, chunk_end in date_windows(start, end, chunk_days=chunk_days):
+        payload = request_json(
+            url,
+            params={
+                **base_params,
+                "start_date": chunk_start.isoformat(),
+                "end_date": chunk_end.isoformat(),
+            },
+            timeout_s=90.0,
+            retries=5,
+        )
+        payloads.append(payload)
+        requested_windows.append(
+            {
+                "start_date": chunk_start.isoformat(),
+                "end_date": chunk_end.isoformat(),
+            }
+        )
+
+    return merge_open_meteo_historical_payloads(
+        payloads,
+        latitude=latitude,
+        longitude=longitude,
+        start_date=start_date,
+        end_date=end_date,
+        requested_windows=requested_windows,
     )
-    payload["requested_start_date"] = start_date
-    payload["requested_end_date"] = end_date
-    payload["source_endpoint"] = "historical-forecast-api"
-    payload["fallback_used"] = False
-    payload["fallback_reason"] = None
-    payload["issue_time_semantics"] = "continuous_historical_forecast"
-    return payload
 
 
 def resolve_omie_filename(trading_date: date, *, settings: ProjectSettings | None = None) -> str:
@@ -905,6 +2003,198 @@ def fetch_omie_file(
         timeout_s=45.0,
     )
     return filename, payload
+
+
+def load_json_file(path: Path) -> dict[str, Any]:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def download_real_ingestion_inputs(
+    *,
+    start_date: str,
+    end_date: str,
+    weather_run_hour: str = "00:00",
+    settings: ProjectSettings | None = None,
+    output_dir: Path | None = None,
+    force_refresh: bool = False,
+) -> dict[str, Any]:
+    resolved = settings or load_settings()
+    ensure_runtime_dirs(resolved)
+
+    start = parse_iso_date(start_date)
+    end = parse_iso_date(end_date)
+    if start > end:
+        raise ValueError("start_date no puede ser posterior a end_date.")
+
+    window_label = f"{start.isoformat()}_{end.isoformat()}"
+    base_dir = output_dir or (
+        project_root() / "data" / "checkpoints" / f"ingesta_real_{window_label}"
+    )
+    esios_dir = base_dir / "esios"
+    weather_dir = base_dir / "open_meteo_single_runs"
+    esios_dir.mkdir(parents=True, exist_ok=True)
+    weather_dir.mkdir(parents=True, exist_ok=True)
+
+    energy_raw_rows: list[dict[str, Any]] = []
+    weather_raw_rows: list[dict[str, Any]] = []
+    weather_missing_rows_dropped = 0
+
+    energy_summary: list[dict[str, Any]] = []
+    weather_summary: list[dict[str, Any]] = []
+
+    for series in ESIOS_SERIES:
+        indicator_id = int(series["Indicador"])
+        logical_name = str(series["Serie"])
+        file_path = esios_dir / f"{indicator_id}_{logical_name}.json"
+        refresh_esios_cache = force_refresh
+        if file_path.exists() and not refresh_esios_cache:
+            payload = load_json_file(file_path)
+            requested_windows = payload.get("requested_windows")
+            if requested_windows and payload.get("chunk_overlap_days") != 1:
+                refresh_esios_cache = True
+
+        if file_path.exists() and not refresh_esios_cache:
+            payload = load_json_file(file_path)
+            source_mode = "cache"
+        else:
+            payload = fetch_esios_indicator_payload(
+                indicator_id,
+                start_date=start.isoformat(),
+                end_date=end.isoformat(),
+                settings=resolved,
+                chunk_days=31,
+            )
+            file_path.write_text(
+                json.dumps(payload, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+            source_mode = "network"
+
+        extracted_rows = extract_esios_raw_rows(
+            payload,
+            logical_name=logical_name,
+            timezone_name=resolved.peninsular_timezone,
+        )
+        energy_raw_rows.extend(extracted_rows)
+        energy_summary.append(
+            {
+                "Indicador": indicator_id,
+                "Serie": logical_name,
+                "Filas raw": len(extracted_rows),
+                "Origen": source_mode,
+                "Path": str(file_path),
+            }
+        )
+
+    for point in resolved.open_meteo_points:
+        latitude, longitude = parse_point_label(point)
+        point_dir = weather_dir / point.replace(",", "_")
+        point_dir.mkdir(parents=True, exist_ok=True)
+        file_path = point_dir / f"{start.isoformat()}_{end.isoformat()}.json"
+        if file_path.exists() and not force_refresh:
+            payload = load_json_file(file_path)
+            source_mode = "cache"
+        else:
+            chunk_payloads: list[dict[str, Any]] = []
+            chunk_sources: set[str] = set()
+            for chunk_start, chunk_end in date_windows(start, end, chunk_days=31):
+                chunk_file = point_dir / f"{chunk_start.isoformat()}_{chunk_end.isoformat()}.json"
+                if chunk_file.exists() and not force_refresh:
+                    chunk_payload = load_json_file(chunk_file)
+                    chunk_sources.add("cache")
+                else:
+                    chunk_payload = fetch_open_meteo_historical_payload(
+                        latitude=latitude,
+                        longitude=longitude,
+                        start_date=chunk_start.isoformat(),
+                        end_date=chunk_end.isoformat(),
+                    )
+                    chunk_file.write_text(
+                        json.dumps(chunk_payload, ensure_ascii=False, indent=2),
+                        encoding="utf-8",
+                    )
+                    chunk_sources.add("network")
+                chunk_payloads.append(chunk_payload)
+
+            payload = merge_open_meteo_historical_payloads(
+                chunk_payloads,
+                latitude=latitude,
+                longitude=longitude,
+                start_date=start.isoformat(),
+                end_date=end.isoformat(),
+                requested_windows=[
+                    {
+                        "start_date": chunk_start.isoformat(),
+                        "end_date": chunk_end.isoformat(),
+                    }
+                    for chunk_start, chunk_end in date_windows(start, end, chunk_days=31)
+                ],
+            )
+            file_path.write_text(
+                json.dumps(payload, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+            source_mode = "cache" if chunk_sources == {"cache"} else "mixed" if "cache" in chunk_sources else "network"
+
+        extracted_rows, dropped_missing = extract_open_meteo_historical_rows(
+            payload,
+            point_label=point,
+            weather_run_hour=weather_run_hour,
+        )
+        weather_raw_rows.extend(extracted_rows)
+        weather_missing_rows_dropped += dropped_missing
+        weather_summary.append(
+            {
+                "Punto": point,
+                "Run": f"diario_{weather_run_hour}_UTC",
+                "Filas raw": len(extracted_rows),
+                "Filas omitidas por missing": dropped_missing,
+                "Endpoint": payload.get("source_endpoint", "historical-forecast-api"),
+                "Origen": source_mode,
+                "Path": str(file_path),
+            }
+        )
+
+    raw_inventory = [
+        {
+            "Bloque": "energia",
+            "Series": f"{len(ESIOS_SERIES)} series ESIOS reales ({start.isoformat()} a {end.isoformat()})",
+            "Resolucion original": "5 y 15 min",
+            "Destino limpio": "horario",
+        },
+        {
+            "Bloque": "weather",
+            "Series": (
+                f"Open-Meteo historical forecast real en {len(resolved.open_meteo_points)} puntos "
+                f"con run_time operativo diario {weather_run_hour} UTC"
+            ),
+            "Resolucion original": "1 h",
+            "Destino limpio": "1 h por punto + agregado peninsular",
+        },
+    ]
+
+    summary = {
+        "window_start": start.isoformat(),
+        "window_end": end.isoformat(),
+        "weather_run_hour": weather_run_hour,
+        "output_dir": str(base_dir),
+        "raw_inventory": raw_inventory,
+        "energy": {
+            "rows_raw": len(energy_raw_rows),
+            "series": energy_summary,
+        },
+        "weather": {
+            "rows_raw": len(weather_raw_rows),
+            "rows_missing_dropped": weather_missing_rows_dropped,
+            "runs": weather_summary,
+        },
+    }
+    return {
+        "energy_raw_rows": energy_raw_rows,
+        "weather_raw_rows": weather_raw_rows,
+        "raw_inventory": raw_inventory,
+        "download_summary": summary,
+    }
 
 
 def download_recent_api_smoke(
@@ -1445,9 +2735,12 @@ __all__ = [
     "NOTEBOOK_SEQUENCE",
     "OPEN_METEO_HOURLY_VARIABLES",
     "ProjectSettings",
+    "SERIES_SEMANTICS",
     "WEEKDAY_NAMES_ES",
+    "build_ingestion_validation_rows",
     "build_footer_markdown",
     "build_joint_hourly_dataset",
+    "build_energy_semantics_audit_rows",
     "build_modeling_family_rows",
     "build_temporal_contract_rows",
     "build_weather_feature_rows",
@@ -1459,14 +2752,23 @@ __all__ = [
     "build_strategy_rows",
     "checkpoint_exists",
     "cosine_latitude_weights",
+    "dedupe_rows",
     "derive_relative_humidity",
+    "download_real_ingestion_inputs",
     "download_recent_api_smoke",
+    "duplicate_count",
     "display_table",
     "ensure_runtime_dirs",
+    "expected_energy_raw_rows_per_hour",
+    "extract_esios_raw_rows",
+    "extract_open_meteo_historical_rows",
+    "extract_open_meteo_raw_rows",
     "fetch_esios_indicator_payload",
     "fetch_open_meteo_historical_payload",
     "fetch_open_meteo_run_payload",
     "fetch_omie_file",
+    "floor_to_hour_iso",
+    "infer_esios_issue_time_utc",
     "initialize_database",
     "iter_date_range",
     "load_env_file",
@@ -1487,6 +2789,8 @@ __all__ = [
     "load_net_load_duck_curve_bundle",
     "load_residual_price_bundle",
     "load_conclusions_summary",
+    "mean",
+    "normalize_open_meteo_hour",
     "open_sqlite_connection",
     "parse_iso_datetime",
     "parse_iso_date",
@@ -1498,6 +2802,8 @@ __all__ = [
     "records_shape",
     "save_notebook_artifact",
     "season_from_month",
+    "standardize_energy_rows",
+    "standardize_weather_rows",
     "subtract_calendar_months",
     "to_timezone_iso",
     "to_utc_iso",
