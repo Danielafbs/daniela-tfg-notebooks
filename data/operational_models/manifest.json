@@ -1,0 +1,519 @@
+{
+  "schema_version": "operational_models_v1",
+  "trained_at_utc": "2026-05-17T12:23:26+00:00",
+  "output_dir": "C:\\Users\\danie\\OneDrive\\Escritorio\\ucm\\daniela-tfg-notebooks\\data\\operational_models",
+  "models_dir": "C:\\Users\\danie\\OneDrive\\Escritorio\\ucm\\daniela-tfg-notebooks\\data\\operational_models\\models",
+  "routes": [
+    {
+      "target": "demanda",
+      "strategy": "directa",
+      "winner_model_family": "LSTM + corrector AR residual",
+      "winner_source_notebook": "10_modelos_secuenciales",
+      "route_type": "single_model",
+      "artifact_key": "demanda__directa__lstm",
+      "requires_official_forecast": false,
+      "base_winner_model_family": "LSTM",
+      "residual_correction": {
+        "kind": "autoregressive_residual",
+        "lag_hours": [
+          1,
+          24
+        ],
+        "lag_hours_list": [
+          1,
+          24
+        ],
+        "coefficient": null,
+        "coefficient_by_lag": {
+          "1": 0.624136,
+          "24": 0.211355
+        },
+        "corrected_max_abs_acf_lag1_lag24": 0.1418,
+        "corrected_ljungbox_pvalue": 0.0,
+        "corrected_mae": 263.19
+      }
+    },
+    {
+      "target": "demanda",
+      "strategy": "residual",
+      "winner_model_family": "LSTM + corrector AR residual",
+      "winner_source_notebook": "10_modelos_secuenciales",
+      "route_type": "single_model",
+      "artifact_key": "demanda__residual__lstm",
+      "requires_official_forecast": true,
+      "base_winner_model_family": "LSTM",
+      "residual_correction": {
+        "kind": "autoregressive_residual",
+        "lag_hours": [
+          1,
+          24
+        ],
+        "lag_hours_list": [
+          1,
+          24
+        ],
+        "coefficient": null,
+        "coefficient_by_lag": {
+          "1": 0.369306,
+          "24": 0.295392
+        },
+        "corrected_max_abs_acf_lag1_lag24": 0.113,
+        "corrected_ljungbox_pvalue": 0.0,
+        "corrected_mae": 220.72
+      }
+    },
+    {
+      "target": "eolica",
+      "strategy": "directa",
+      "winner_model_family": "LSTM + corrector AR residual",
+      "winner_source_notebook": "10_modelos_secuenciales",
+      "route_type": "single_model",
+      "artifact_key": "eolica__directa__lstm",
+      "requires_official_forecast": false,
+      "base_winner_model_family": "LSTM",
+      "residual_correction": {
+        "kind": "autoregressive_residual",
+        "lag_hours": [
+          1,
+          24
+        ],
+        "lag_hours_list": [
+          1,
+          24
+        ],
+        "coefficient": null,
+        "coefficient_by_lag": {
+          "1": 0.392093,
+          "24": 0.074045
+        },
+        "corrected_max_abs_acf_lag1_lag24": 0.0337,
+        "corrected_ljungbox_pvalue": 0.0,
+        "corrected_mae": 327.75
+      }
+    },
+    {
+      "target": "eolica",
+      "strategy": "residual",
+      "winner_model_family": "LSTM + corrector AR residual",
+      "winner_source_notebook": "10_modelos_secuenciales",
+      "route_type": "single_model",
+      "artifact_key": "eolica__residual__lstm",
+      "requires_official_forecast": true,
+      "base_winner_model_family": "LSTM",
+      "residual_correction": {
+        "kind": "autoregressive_residual",
+        "lag_hours": 1,
+        "lag_hours_list": [
+          1
+        ],
+        "coefficient": 0.483063,
+        "coefficient_by_lag": {
+          "1": 0.483063
+        },
+        "corrected_max_abs_acf_lag1_lag24": 0.0254,
+        "corrected_ljungbox_pvalue": 0.0,
+        "corrected_mae": 369.34
+      }
+    },
+    {
+      "target": "solar",
+      "strategy": "directa",
+      "winner_model_family": "LightGBM + LSTM + corrector AR residual",
+      "winner_source_notebook": "11_modelo_hibrido",
+      "route_type": "hybrid_recipe",
+      "artifact_key": "solar__directa__hybrid_recipe",
+      "requires_official_forecast": false,
+      "base_winner_model_family": "LightGBM + LSTM",
+      "residual_correction": {
+        "kind": "autoregressive_residual",
+        "lag_hours": 1,
+        "lag_hours_list": [
+          1
+        ],
+        "coefficient": 0.574566,
+        "coefficient_by_lag": {
+          "1": 0.574566
+        },
+        "corrected_max_abs_acf_lag1_lag24": 0.0343,
+        "corrected_ljungbox_pvalue": 0.9196,
+        "corrected_mae": 405.22
+      }
+    },
+    {
+      "target": "solar",
+      "strategy": "residual",
+      "winner_model_family": "LSTM + corrector AR residual",
+      "winner_source_notebook": "10_modelos_secuenciales",
+      "route_type": "single_model",
+      "artifact_key": "solar__residual__lstm",
+      "requires_official_forecast": true,
+      "base_winner_model_family": "LSTM",
+      "residual_correction": {
+        "kind": "autoregressive_residual",
+        "lag_hours": 24,
+        "lag_hours_list": [
+          24
+        ],
+        "coefficient": 0.129126,
+        "coefficient_by_lag": {
+          "24": 0.129126
+        },
+        "corrected_max_abs_acf_lag1_lag24": 0.012,
+        "corrected_ljungbox_pvalue": 0.0,
+        "corrected_mae": 325.92
+      }
+    }
+  ],
+  "artifacts": {
+    "demanda__directa__lstm": {
+      "artifact_key": "demanda__directa__lstm",
+      "target": "demanda",
+      "strategy": "directa",
+      "model_family": "LSTM",
+      "winner_model_family": "LSTM",
+      "artifact_role": "winner_model",
+      "source_notebook": "10_modelos_secuenciales",
+      "model_path": "models\\demanda_directa_lstm.pt",
+      "requires_official_forecast": false,
+      "serialization_format": "torch_checkpoint",
+      "feature_columns": [
+        "lag_1h_seq_safe",
+        "lag_2h_seq_safe",
+        "lag_6h_seq_safe",
+        "lag_24h",
+        "lag_48h",
+        "rolling_mean_24h_safe",
+        "rolling_std_24h_safe",
+        "hour_sin",
+        "hour_cos",
+        "month_sin",
+        "month_cos",
+        "weekday_index",
+        "is_weekend",
+        "is_holiday",
+        "temperature_2m",
+        "relative_humidity",
+        "hdd_forecast",
+        "cdd_forecast"
+      ],
+      "window_hours": 12,
+      "training_rows": 20089,
+      "target_column": "target_value_mw",
+      "model_config": {
+        "hidden_size": 48,
+        "num_layers": 1,
+        "dropout": 0.0,
+        "learning_rate": 0.01,
+        "weight_decay": 0.0001,
+        "epochs": 160,
+        "patience": 24,
+        "validation_samples": 24
+      },
+      "best_epoch": 159,
+      "epochs_run": 160,
+      "best_val_loss": 0.037005
+    },
+    "demanda__residual__lstm": {
+      "artifact_key": "demanda__residual__lstm",
+      "target": "demanda",
+      "strategy": "residual",
+      "model_family": "LSTM",
+      "winner_model_family": "LSTM",
+      "artifact_role": "winner_model",
+      "source_notebook": "10_modelos_secuenciales",
+      "model_path": "models\\demanda_residual_lstm.pt",
+      "requires_official_forecast": true,
+      "serialization_format": "torch_checkpoint",
+      "feature_columns": [
+        "official_forecast_mw",
+        "baseline_error_lag_24h",
+        "baseline_error_lag_48h",
+        "lag_1h_seq_safe",
+        "lag_2h_seq_safe",
+        "lag_6h_seq_safe",
+        "lag_24h",
+        "lag_48h",
+        "hour_sin",
+        "hour_cos",
+        "weekday_index",
+        "is_weekend",
+        "is_holiday",
+        "temperature_2m",
+        "hdd_forecast",
+        "cdd_forecast"
+      ],
+      "window_hours": 12,
+      "training_rows": 20089,
+      "target_column": "target_value_mw",
+      "model_config": {
+        "hidden_size": 48,
+        "num_layers": 1,
+        "dropout": 0.0,
+        "learning_rate": 0.01,
+        "weight_decay": 0.0001,
+        "epochs": 160,
+        "patience": 24,
+        "validation_samples": 24
+      },
+      "best_epoch": 53,
+      "epochs_run": 77,
+      "best_val_loss": 0.131146
+    },
+    "eolica__directa__lstm": {
+      "artifact_key": "eolica__directa__lstm",
+      "target": "eolica",
+      "strategy": "directa",
+      "model_family": "LSTM",
+      "winner_model_family": "LSTM",
+      "artifact_role": "winner_model",
+      "source_notebook": "10_modelos_secuenciales",
+      "model_path": "models\\eolica_directa_lstm.pt",
+      "requires_official_forecast": false,
+      "serialization_format": "torch_checkpoint",
+      "feature_columns": [
+        "lag_1h_seq_safe",
+        "lag_2h_seq_safe",
+        "lag_6h_seq_safe",
+        "lag_24h",
+        "lag_48h",
+        "rolling_mean_24h_safe",
+        "rolling_std_24h_safe",
+        "hour_sin",
+        "hour_cos",
+        "month_sin",
+        "month_cos",
+        "wind_speed_100m",
+        "wind_speed_10m",
+        "surface_pressure",
+        "cloud_cover"
+      ],
+      "window_hours": 12,
+      "training_rows": 20089,
+      "target_column": "target_value_mw",
+      "model_config": {
+        "hidden_size": 48,
+        "num_layers": 1,
+        "dropout": 0.0,
+        "learning_rate": 0.01,
+        "weight_decay": 0.0001,
+        "epochs": 160,
+        "patience": 24,
+        "validation_samples": 24
+      },
+      "best_epoch": 27,
+      "epochs_run": 51,
+      "best_val_loss": 0.011253
+    },
+    "eolica__residual__lstm": {
+      "artifact_key": "eolica__residual__lstm",
+      "target": "eolica",
+      "strategy": "residual",
+      "model_family": "LSTM",
+      "winner_model_family": "LSTM",
+      "artifact_role": "winner_model",
+      "source_notebook": "10_modelos_secuenciales",
+      "model_path": "models\\eolica_residual_lstm.pt",
+      "requires_official_forecast": true,
+      "serialization_format": "torch_checkpoint",
+      "feature_columns": [
+        "official_forecast_mw",
+        "baseline_error_lag_24h",
+        "baseline_error_lag_48h",
+        "lag_1h_seq_safe",
+        "lag_2h_seq_safe",
+        "lag_6h_seq_safe",
+        "lag_24h",
+        "lag_48h",
+        "hour_sin",
+        "hour_cos",
+        "wind_speed_100m",
+        "surface_pressure"
+      ],
+      "window_hours": 12,
+      "training_rows": 20089,
+      "target_column": "target_value_mw",
+      "model_config": {
+        "hidden_size": 48,
+        "num_layers": 1,
+        "dropout": 0.0,
+        "learning_rate": 0.01,
+        "weight_decay": 0.0001,
+        "epochs": 160,
+        "patience": 24,
+        "validation_samples": 24
+      },
+      "best_epoch": 157,
+      "epochs_run": 160,
+      "best_val_loss": 0.028982
+    },
+    "solar__directa__lightgbm": {
+      "artifact_key": "solar__directa__lightgbm",
+      "target": "solar",
+      "strategy": "directa",
+      "model_family": "LightGBM",
+      "winner_model_family": "LightGBM + LSTM",
+      "artifact_role": "hybrid_component",
+      "source_notebook": "09_modelos_boosting",
+      "model_path": "models\\solar_directa_lightgbm.txt",
+      "requires_official_forecast": false,
+      "serialization_format": "lightgbm_text",
+      "feature_columns": [
+        "lag_24h",
+        "lag_48h",
+        "lag_168h",
+        "rolling_mean_24h_safe",
+        "rolling_std_24h_safe",
+        "hour_sin",
+        "hour_cos",
+        "month_sin",
+        "month_cos",
+        "weekday_index",
+        "is_weekend",
+        "is_holiday",
+        "trend_hours_since_start",
+        "shortwave_radiation",
+        "cloud_cover",
+        "temperature_2m",
+        "relative_humidity",
+        "is_daylight_hour",
+        "dew_point_2m",
+        "precipitation",
+        "surface_pressure",
+        "wind_speed_10m",
+        "wind_speed_100m"
+      ],
+      "best_params": {
+        "objective": "regression",
+        "metric": "mae",
+        "learning_rate": 0.02112839282920613,
+        "n_estimators": 400,
+        "num_leaves": 42,
+        "min_child_samples": 63,
+        "subsample": 0.8749425299146493,
+        "colsample_bytree": 0.6081994515022773,
+        "reg_lambda": 0.011363704823808385,
+        "random_state": 42,
+        "n_jobs": 1,
+        "verbose": -1
+      },
+      "training_rows": 20113,
+      "target_column": "target_value_mw"
+    },
+    "solar__directa__lstm": {
+      "artifact_key": "solar__directa__lstm",
+      "target": "solar",
+      "strategy": "directa",
+      "model_family": "LSTM",
+      "winner_model_family": "LightGBM + LSTM",
+      "artifact_role": "hybrid_component",
+      "source_notebook": "10_modelos_secuenciales",
+      "model_path": "models\\solar_directa_lstm.pt",
+      "requires_official_forecast": false,
+      "serialization_format": "torch_checkpoint",
+      "feature_columns": [
+        "lag_1h_seq_safe",
+        "lag_2h_seq_safe",
+        "lag_6h_seq_safe",
+        "lag_24h",
+        "lag_48h",
+        "rolling_mean_24h_safe",
+        "rolling_std_24h_safe",
+        "hour_sin",
+        "hour_cos",
+        "month_sin",
+        "month_cos",
+        "is_daylight_hour",
+        "shortwave_radiation",
+        "cloud_cover",
+        "temperature_2m",
+        "relative_humidity"
+      ],
+      "window_hours": 12,
+      "training_rows": 20089,
+      "target_column": "target_value_mw",
+      "model_config": {
+        "hidden_size": 48,
+        "num_layers": 1,
+        "dropout": 0.0,
+        "learning_rate": 0.01,
+        "weight_decay": 0.0001,
+        "epochs": 160,
+        "patience": 24,
+        "validation_samples": 24
+      },
+      "best_epoch": 21,
+      "epochs_run": 45,
+      "best_val_loss": 0.075874
+    },
+    "solar__directa__hybrid_recipe": {
+      "artifact_key": "solar__directa__hybrid_recipe",
+      "target": "solar",
+      "strategy": "directa",
+      "model_family": "LightGBM + LSTM",
+      "winner_model_family": "LightGBM + LSTM",
+      "artifact_role": "winner_recipe",
+      "source_notebook": "11_modelo_hibrido",
+      "model_path": "models\\solar_directa_hybrid_recipe.json",
+      "requires_official_forecast": false,
+      "serialization_format": "hybrid_recipe_json",
+      "component_artifact_keys": [
+        "solar__directa__lightgbm",
+        "solar__directa__lstm"
+      ],
+      "component_model_families": [
+        "LightGBM",
+        "LSTM"
+      ],
+      "component_weights": {
+        "component_a": 0.3873,
+        "component_b": 0.6127
+      },
+      "weight_rule": "inverse_squared_mae_reference_split",
+      "weight_power": 2.0
+    },
+    "solar__residual__lstm": {
+      "artifact_key": "solar__residual__lstm",
+      "target": "solar",
+      "strategy": "residual",
+      "model_family": "LSTM",
+      "winner_model_family": "LSTM",
+      "artifact_role": "winner_model",
+      "source_notebook": "10_modelos_secuenciales",
+      "model_path": "models\\solar_residual_lstm.pt",
+      "requires_official_forecast": true,
+      "serialization_format": "torch_checkpoint",
+      "feature_columns": [
+        "official_forecast_mw",
+        "baseline_error_lag_24h",
+        "baseline_error_lag_48h",
+        "lag_1h_seq_safe",
+        "lag_2h_seq_safe",
+        "lag_6h_seq_safe",
+        "lag_24h",
+        "lag_48h",
+        "hour_sin",
+        "hour_cos",
+        "is_daylight_hour",
+        "shortwave_radiation",
+        "cloud_cover",
+        "temperature_2m"
+      ],
+      "window_hours": 12,
+      "training_rows": 20089,
+      "target_column": "target_value_mw",
+      "model_config": {
+        "hidden_size": 48,
+        "num_layers": 1,
+        "dropout": 0.0,
+        "learning_rate": 0.01,
+        "weight_decay": 0.0001,
+        "epochs": 160,
+        "patience": 24,
+        "validation_samples": 24
+      },
+      "best_epoch": 128,
+      "epochs_run": 152,
+      "best_val_loss": 1.42134
+    }
+  }
+}

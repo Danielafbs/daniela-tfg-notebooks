@@ -15,6 +15,7 @@ env/
 # Local environment files
 .env
 .env.local
+.streamlit/secrets.toml
 
 # Tool caches
 .pytest_cache/

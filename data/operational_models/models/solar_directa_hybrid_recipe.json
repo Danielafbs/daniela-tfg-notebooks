@@ -1,0 +1,20 @@
+{
+  "model_family": "LightGBM + LSTM",
+  "target": "solar",
+  "strategy": "directa",
+  "component_artifact_keys": [
+    "solar__directa__lightgbm",
+    "solar__directa__lstm"
+  ],
+  "component_model_families": [
+    "LightGBM",
+    "LSTM"
+  ],
+  "component_weights": {
+    "component_a": 0.3873,
+    "component_b": 0.6127
+  },
+  "weight_rule": "inverse_squared_mae_reference_split",
+  "weight_power": 2.0,
+  "requires_official_forecast": false
+}
