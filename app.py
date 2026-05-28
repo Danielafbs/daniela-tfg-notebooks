@@ -26,9 +26,7 @@ FORECAST_SOURCE_LABELS = {
     FORECAST_SOURCE_OWN: "Mis modelos",
     FORECAST_SOURCE_RESIDUAL: "Residual",
 }
-MODEL_FAMILY_DISPLAY_ALIASES = {
-    ("solar", "directa", "LightGBM + LSTM + corrector AR residual"): "LSTM + corrector AR residual",
-}
+MODEL_FAMILY_DISPLAY_SUFFIXES = (" + corrector AR residual",)
 SERIES_COLORS = {
     "Demanda MW": "#31556f",
     "Renovable MW": "#2f8f83",
@@ -179,12 +177,10 @@ def normalize_prediction_rows(payload: dict[str, Any]) -> list[dict[str, Any]]:
 
 def display_model_family(row: pd.Series | dict[str, Any]) -> str:
     model_family = str(row.get("ModelFamily", ""))
-    alias_key = (
-        str(row.get("Target", "")),
-        str(row.get("Strategy", "")),
-        model_family,
-    )
-    return MODEL_FAMILY_DISPLAY_ALIASES.get(alias_key, model_family)
+    for suffix in MODEL_FAMILY_DISPLAY_SUFFIXES:
+        if model_family.endswith(suffix):
+            return model_family[: -len(suffix)]
+    return model_family
 
 
 def build_prediction_frame(payload: dict[str, Any]) -> pd.DataFrame:
