@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import timezone
+from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -141,6 +142,10 @@ def build_app_styles() -> str:
 
 def inject_app_styles() -> None:
     st.markdown(build_app_styles(), unsafe_allow_html=True)
+
+
+def can_regenerate_prediction() -> bool:
+    return (Path(__file__).resolve().parent / "data" / "tfg.db").exists()
 
 
 def normalize_prediction_rows(payload: dict[str, Any]) -> list[dict[str, Any]]:
@@ -855,9 +860,7 @@ def main() -> None:
     configure_page()
     inject_app_styles()
     st.title("Predicción operativa de mañana")
-    st.caption(
-        f"La app lee `{LATEST_JSON_HINT}` al abrirse y permite regenerar la predicción completa desde la propia interfaz."
-    )
+    st.caption(f"La app lee `{LATEST_JSON_HINT}` al abrirse y muestra la predicción operativa disponible.")
 
     if "prediction_payload" not in st.session_state:
         st.session_state["prediction_payload"] = load_latest_prediction_payload()
@@ -866,11 +869,17 @@ def main() -> None:
             st.session_state["prediction_payload"]
         )
 
+    regeneration_available = can_regenerate_prediction()
+    loaded_source = resolve_initial_forecast_source(st.session_state["prediction_payload"])
+    source_options = list(FORECAST_SOURCE_LABELS.keys()) if regeneration_available else [loaded_source]
+
     selected_source = st.segmented_control(
         "Fuente de predicción",
-        options=list(FORECAST_SOURCE_LABELS.keys()),
+        options=source_options,
         format_func=lambda key: FORECAST_SOURCE_LABELS[key],
-        default=st.session_state["forecast_source"],
+        default=st.session_state["forecast_source"]
+        if st.session_state["forecast_source"] in source_options
+        else loaded_source,
         selection_mode="single",
     )
     selected_source = resolve_forecast_source_selection(
@@ -879,19 +888,23 @@ def main() -> None:
     )
     st.session_state["forecast_source"] = selected_source
 
-    col_button, col_status = st.columns([1, 2])
-    with col_button:
-        button_label = f"Generar predicción de mañana ({FORECAST_SOURCE_LABELS[selected_source]})"
-        if st.button(button_label, type="primary", width="stretch"):
-            try:
-                with st.spinner("Descargando datos en vivo y construyendo el panel operativo..."):
-                    st.session_state["prediction_payload"] = generate_operational_prediction(
-                        force_live=True,
-                        forecast_source=selected_source,
-                    )
-                st.success("Predicción generada y exportada correctamente.")
-            except Exception as error:  # noqa: BLE001
-                st.error(str(error))
+    if regeneration_available:
+        col_button, col_status = st.columns([1, 2])
+        with col_button:
+            button_label = f"Generar predicción de mañana ({FORECAST_SOURCE_LABELS[selected_source]})"
+            if st.button(button_label, type="primary", width="stretch"):
+                try:
+                    with st.spinner("Descargando datos en vivo y construyendo el panel operativo..."):
+                        st.session_state["prediction_payload"] = generate_operational_prediction(
+                            force_live=True,
+                            forecast_source=selected_source,
+                        )
+                    st.success("Predicción generada y exportada correctamente.")
+                except Exception as error:  # noqa: BLE001
+                    st.error(str(error))
+    else:
+        col_status = st.container()
+
     with col_status:
         if st.session_state["prediction_payload"] is None:
             st.warning("Sin salida previa cargada.")
